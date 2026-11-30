@@ -114,7 +114,7 @@ static void p_sidewalk(float u, float v, int ix, int iy, float *c)
     float fu = u * 2, fv = v * 2;
     int si = (int)fu, sj = (int)fv;
     float a = fu - si, b = fv - sj;
-    float g = 0.62f + (hf(si, sj, 5) - 0.5f) * 0.07f + (tn(u, v, 4, 4, .3f, .2f) - 0.5f) * 0.08f + (hf(ix, iy, 6) - 0.5f) * 0.05f;
+    float g = 0.62f + (hf(si, sj, 5) - 0.5f) * 0.10f + (tn(u, v, 4, 4, .3f, .2f) - 0.5f) * 0.08f + (hf(ix, iy, 6) - 0.5f) * 0.033f;
     float j = fminf(fminf(a, 1 - a), fminf(b, 1 - b));
     if (j < 0.011f) g *= 0.6f; else if (j < 0.02f) g *= 0.9f;
     RGB(g, g * 0.99f, g * 0.95f);
@@ -1372,6 +1372,24 @@ static void build_sidewalks(void)
             hq(GEO_GROUND, x0, z0 + 0.22f, x0 + 0.22f, z1 - 0.22f, SWY + 0.002f, top);
             hq(GEO_GROUND, x1 - 0.22f, z0 + 0.22f, x1, z1 - 0.22f, SWY + 0.002f, top);
         }
+    // Perimeter pavement continues across the ends of the carriageways.
+    // Interior intersections fill the gap between sidewalk rectangles with road, but these do not.
+    for (int i = 0; i < ngx; i++) {
+        float lo = gx[i] - rhx[i], hi = gx[i] + rhx[i];
+        float near_z = gz[0] - rhz[0], far_z = gz[ngz-1] + rhz[ngz-1];
+        hq(GEO_GROUND, lo, zmin_o, hi, near_z, SWY, M_SIDEWALK);
+        hq(GEO_GROUND, lo, far_z, hi, zmax_o, SWY, M_SIDEWALK);
+        vfm(GEO_GROUND, 1, lo, hi, near_z, 0, SWY, M(L_CURB, 0xffffff));
+        vfm(GEO_GROUND, 0, lo, hi, far_z, 0, SWY, M(L_CURB, 0xffffff));
+    }
+    for (int j = 0; j < ngz; j++) {
+        float lo = gz[j] - rhz[j], hi = gz[j] + rhz[j];
+        float near_x = gx[0] - rhx[0], far_x = gx[ngx-1] + rhx[ngx-1];
+        hq(GEO_GROUND, xmin_o, lo, near_x, hi, SWY, M_SIDEWALK);
+        hq(GEO_GROUND, far_x, lo, xmax_o, hi, SWY, M_SIDEWALK);
+        vfm(GEO_GROUND, 3, lo, hi, near_x, 0, SWY, M(L_CURB, 0xffffff));
+        vfm(GEO_GROUND, 2, lo, hi, far_x, 0, SWY, M(L_CURB, 0xffffff));
+    }
 }
 
 static void build_signals(int i, int j)
@@ -2851,8 +2869,10 @@ float ground_y(float x, float z)
     if (on_pier(x, z)) return 0.05f;
     if (is_water(x, z)) return -2;
     if (x > xmin_o && x < xmax_o && z > zmin_o && z < zmax_o) {
-        for (int i = 0; i < ngx; i++) if (fabsf(x - gx[i]) < rhx[i]) return 0;
-        for (int j = 0; j < ngz; j++) if (fabsf(z - gz[j]) < rhz[j]) return 0;
+        if (z >= gz[0] - rhz[0] && z <= gz[ngz-1] + rhz[ngz-1])
+            for (int i = 0; i < ngx; i++) if (fabsf(x - gx[i]) < rhx[i]) return 0;
+        if (x >= gx[0] - rhx[0] && x <= gx[ngx-1] + rhx[ngx-1])
+            for (int j = 0; j < ngz; j++) if (fabsf(z - gz[j]) < rhz[j]) return 0;
         return SWY;
     }
     if (x >= xmax_o && x < xmax_o + 9 && z > zmin_o && z < zmax_o + 9) return SWY + 0.01f;
@@ -3019,6 +3039,9 @@ static void upload(void)
 static float planes[6][4];
 static Vector3 cull_c;
 static float cull_r;
+static unsigned short visible_chunks[CHN * CHN];
+static int nvisible;
+static bool chunk_visible(const Chunk *c);
 
 void world_cull(Matrix m, Vector3 center, float radius)
 {
@@ -3035,6 +3058,18 @@ void world_cull(Matrix m, Vector3 center, float radius)
     }
     cull_c = center;
     cull_r = radius;
+    nvisible = 0;
+    for (int i = 0; i < CHN * CHN; i++)
+        if (chunk_visible(&chunks[i])) visible_chunks[nvisible++] = (unsigned short)i;
+}
+
+bool world_sphere_visible(Vector3 center, float radius)
+{
+    for (int i = 0; i < 6; i++) {
+        const float *p = planes[i];
+        if (p[0]*center.x + p[1]*center.y + p[2]*center.z + p[3] < -radius) return false;
+    }
+    return true;
 }
 
 static bool chunk_visible(const Chunk *c)
@@ -3056,8 +3091,9 @@ void world_draw_part(int part)
     static GLsizei counts[CHN * CHN];
     static const void *offs[CHN * CHN];
     int n = 0;
-    for (int c = 0; c < CHN * CHN; c++) {
-        if (!chunks[c].count[part] || !chunk_visible(&chunks[c])) continue;
+    for (int i = 0; i < nvisible; i++) {
+        int c = visible_chunks[i];
+        if (!chunks[c].count[part]) continue;
         counts[n] = chunks[c].count[part];
         offs[n] = (const void *)((uintptr_t)chunks[c].first[part] * 4);
         n++;

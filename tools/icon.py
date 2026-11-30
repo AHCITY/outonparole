@@ -1,0 +1,44 @@
+"""Rasterize the game's polygon-only SVG into PNG-compressed Windows icons."""
+import struct
+import sys
+import zlib
+from pathlib import Path
+from xml.etree import ElementTree
+
+
+def inside(x, y, polygon):
+    result = False
+    for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (ay > y) != (by > y) and x < ax + (bx - ax) * (y - ay) / (by - ay):
+            result = not result
+    return result
+
+
+def chunk(kind, payload):
+    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+
+source, output = map(Path, sys.argv[1:])
+root = ElementTree.parse(source).getroot()
+layers = []
+for node in root:
+    points = [tuple(map(float, point.split(","))) for point in node.attrib["points"].split()]
+    layers.append((points, bytes.fromhex(node.attrib["fill"][1:]) + b"\xff"))
+
+sizes = (16, 32, 48)
+directory, payload = bytearray(struct.pack("<HHH", 0, 1, len(sizes))), bytearray()
+for size in sizes:
+    pixels = bytearray()
+    for y in range(size):
+        pixels.append(0)
+        for x in range(size):
+            color = bytes(4)
+            for polygon, fill in layers:
+                if inside((x + 0.5) * 32 / size, (y + 0.5) * 32 / size, polygon):
+                    color = fill
+            pixels.extend(color)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b""))
+    directory.extend(struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(png), 6 + 16 * len(sizes) + len(payload)))
+    payload.extend(png)
+output.write_bytes(directory + payload)

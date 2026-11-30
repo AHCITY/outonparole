@@ -66,6 +66,8 @@ dist/OutOnParole-mac: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-mac/
 # Keep the original Homebrew cross-compiler on macOS. MinGW also compiles the sources directly.
 WIN_GCC ?= x86_64-w64-mingw32-gcc
 WIN_AR ?= x86_64-w64-mingw32-gcc-ar
+WIN_RES ?= x86_64-w64-mingw32-windres
+WIN_EXE ?= dist/OutOnParole.exe
 WIN_RAYLIB_LTO ?= -flto
 ifeq ($(HOST_OS),Darwin)
 WINCC ?= clang --target=x86_64-w64-mingw32 -isystem /opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/include
@@ -88,9 +90,17 @@ build/win/%.o: build/%.c
 	@mkdir -p build/win
 	$(WINCC) $(WINFLAGS) -c $< -o $@
 
-dist/OutOnParole.exe: $(WINOBJ) build/rl-win/libraylib.a Makefile
-	@mkdir -p dist
-	$(WIN_GCC) $(WINOBJ) build/rl-win/libraylib.a -o $@ \
+build/oop.ico: assets/icon.svg tools/icon.py
+	@mkdir -p build
+	"$(PYTHON)" tools/icon.py $< $@
+
+build/win/icon.o: tools/windows.rc build/oop.ico
+	@mkdir -p build/win
+	$(WIN_RES) -i $< -o $@
+
+$(WIN_EXE): $(WINOBJ) build/win/icon.o build/rl-win/libraylib.a Makefile
+	@mkdir -p "$(@D)"
+	$(WIN_GCC) $(WINOBJ) build/win/icon.o build/rl-win/libraylib.a -o $@ \
 	    -static -mwindows -Wl,--gc-sections,--no-insert-timestamp -s -lopengl32 -lgdi32 -lwinmm -lshell32
 
 dist/OutOnParole-linux: OPT := -Oz
@@ -100,7 +110,7 @@ dist/OutOnParole-linux: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-li
 	    -fuse-ld=lld -no-pie -Wl,--gc-sections -Wl,--build-id=none -s -lm -lpthread -ldl -lrt
 
 mac: dist/OutOnParole-mac
-win: dist/OutOnParole.exe
+win: $(WIN_EXE)
 linux-native: dist/OutOnParole-linux
 
 # the linux build runs inside an x86_64 ubuntu container (colima); raylib's linux objects are built there too
@@ -116,7 +126,7 @@ check-size:
 	"$(PYTHON)" tools/check_size.py --limit "$(SIZE_LIMIT)" "$(SIZE_EXE)" $(SIZE_FILES)
 
 dist: mac win linux
-	@for exe in dist/OutOnParole-mac dist/OutOnParole.exe dist/OutOnParole-linux; do \
+	@for exe in dist/OutOnParole-mac "$(WIN_EXE)" dist/OutOnParole-linux; do \
 	    "$(PYTHON)" tools/check_size.py --limit "$(SIZE_LIMIT)" "$$exe" || exit $$?; \
 	done
 

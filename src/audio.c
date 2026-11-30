@@ -340,17 +340,22 @@ static Engine eng[MAX_CARS];
 
 static void engine_block(Engine *e, float *m)
 {
-    e->rpm += (e->rpm_t - e->rpm) * 0.06f;
-    e->load += (e->load_t - e->load) * 0.03f;
-    e->dop += (e->dop_t - e->dop) * 0.1f;
-    float crank_step = (800 + 5700 * e->rpm) / (60 * RATE) * e->dop;
+    float previous_rpm = e->rpm, previous_dop = e->dop;
+    e->rpm += (e->rpm_t - e->rpm) * 0.022f;
+    e->load += (e->load_t - e->load) * 0.025f;
+    e->dop += (e->dop_t - e->dop) * 0.045f;
+    float crank_step = (750 + 4850 * previous_rpm) / (60 * RATE) * previous_dop;
+    float step_delta = ((750 + 4850 * e->rpm) / (60 * RATE) * e->dop - crank_step) / BLK;
     float fire_step = crank_step * e->cyl * 0.5f;
-    float a_ex = lpcoef(520 + 1270 * e->rpm + 450 * e->load);
-    float a_in = lpcoef(850 + 1050 * e->rpm);
-    float level = 0.55f + 0.37f * (e->rpm + e->load);
+    float fire_delta = step_delta * e->cyl * 0.5f;
+    float a_ex = lpcoef(480 + 820 * e->rpm + 260 * e->load);
+    float a_in = lpcoef(650 + 400 * e->rpm);
+    float level = 0.62f + 0.22f * e->load;
     for (int i = 0; i < BLK; i++) {
+        crank_step += step_delta;
+        fire_step += fire_delta;
         e->ph += fire_step;
-        if (e->ph >= 1) { e->ph -= 1; e->amp = 1 + 0.12f * anoise(); }
+        if (e->ph >= 1) { e->ph -= 1; e->amp = 1 + 0.055f * anoise(); }
         e->crank += crank_step;
         if (e->crank >= 1) e->crank -= 1;
         // Smooth exhaust pulses fade to zero at each firing boundary.
@@ -358,8 +363,8 @@ static void engine_block(Engine *e, float *m)
         float pulse = q * q * q * (1.45f - e->ph);
         e->exhaust += a_ex * (pulse * e->amp - e->exhaust);
         e->intake += a_in * (anoise() - e->intake);
-        float y = e->exhaust * 1.55f + sinf(e->crank * TAU) * (0.17f + 0.05f * e->load)
-            + e->intake * (0.09f + 0.27f * e->load) * (0.28f + 0.72f * pulse);
+        float y = e->exhaust * 1.25f + sinf(e->crank * TAU) * (0.21f + 0.06f * e->load)
+            + e->intake * (0.04f + 0.13f * e->load) * (0.35f + 0.65f * pulse);
         e->dc += 0.003f * (y - e->dc);
         m[i] = (y - e->dc) * level;
     }
@@ -571,12 +576,14 @@ static float peak_of(const float *b)
 }
 
 // one block behind so the limiter can see the next block's peak before it plays the current one
+int audio_volume = 10;
+
 static void produce(float *out)
 {
     if (!primed) { make_block(raw_cur); primed = true; }
     memcpy(raw_prev, raw_cur, sizeof raw_prev);
     make_block(raw_cur);
-    const float master = 1.15f, ceil_ = 0.89f;
+    const float master = 0.115f * audio_volume, ceil_ = 0.89f;
     float d_prev = fminf(1, ceil_ / (peak_of(raw_prev) * master + 1e-9f));
     float d_next = fminf(1, ceil_ / (peak_of(raw_cur) * master + 1e-9f));
     float g_end = fminf(fminf(d_prev, d_next), lim_g + 0.0025f);
@@ -607,15 +614,24 @@ void audio_render(float *out, int frames)
 
 static float ring[RING * 2];
 static atomic_uint ring_r, ring_w;
+static atomic_bool paused_audio;
 static bool live;
+
+void audio_set_paused(bool paused)
+{
+    atomic_store_explicit(&paused_audio, paused, memory_order_relaxed);
+}
 
 static void pull(float *o, unsigned frames)
 {
+    static float gain;
+    float target = atomic_load_explicit(&paused_audio, memory_order_relaxed) ? 0 : 1;
     unsigned r = atomic_load_explicit(&ring_r, memory_order_relaxed), w = atomic_load_explicit(&ring_w, memory_order_acquire);
     for (unsigned i = 0; i < frames; i++) {
+        gain += Clamp(target - gain, -0.0015f, 0.0015f);
         if (r != w) {
-            o[i * 2] = ring[(r & (RING - 1)) * 2];
-            o[i * 2 + 1] = ring[(r & (RING - 1)) * 2 + 1];
+            o[i * 2] = gain * ring[(r & (RING - 1)) * 2];
+            o[i * 2 + 1] = gain * ring[(r & (RING - 1)) * 2 + 1];
             r++;
         } else o[i * 2] = o[i * 2 + 1] = 0;
     }
@@ -714,8 +730,8 @@ static void aim_cars(void)
         e->load_t = Clamp(fabsf(c->throttle), 0, 1);
         e->dop_t = doppler(c->pos, c->vel);
         if (e->dop == 0) e->dop = e->dop_t;
-        if (sel[k] == pc) { aim_inside(&e->c, 0.6f, 5200); e->dop_t = 1; }
-        else aim(&e->c, c->pos, 4, 90, 0.7f);
+        if (sel[k] == pc) { aim_inside(&e->c, 0.53f, 2300); e->dop_t = 1; }
+        else aim(&e->c, c->pos, 4, 90, 0.55f);
     }
 
     mute(&rotor.c);

@@ -43,6 +43,7 @@ enum {
 extern GLuint world_tex, sig_tex;
 extern Vector2 layer_cells[L_COUNT];
 void world_cull(Matrix vp, Vector3 center, float radius);
+bool world_sphere_visible(Vector3 center, float radius);
 void world_draw_part(int part);
 void world_frame(void);
 int  world_lamps(Vector3 near, Vector4 *out, int max);

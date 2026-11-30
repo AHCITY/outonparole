@@ -15,8 +15,9 @@ The Windows build was tested with raylib 6.2
 
 - Windows (MSYS2 MINGW64 shell): install GNU Make and MinGW-w64 GCC 12 or
   newer, then run `make win`. The output is `dist/OutOnParole.exe`.
-  `WIN_GCC`, `WIN_AR`, and `WINCC` override the default tools. With
+  `WIN_GCC`, `WIN_AR`, `WINCC`, and `WIN_RES` override the default tools. With
   w64devkit, run `make win WIN_RAYLIB_LTO=` because its GCC omits LTO.
+  Use `WIN_EXE=dist/windows-x64/OutOnParole.exe` to build beside a running copy.
 - Linux (x86-64): install Clang, LLD, LLVM, GNU Make and the OpenGL, X11,
   ALSA and related development packages listed in `tools/linux.Dockerfile`.
   Run `make linux-native` or use `make linux` with Docker. The output is
@@ -62,7 +63,7 @@ the prepared model files, arrange them as follows and run `make assets`.
 Run `make check-size SIZE_EXE=dist/OutOnParole.exe` after building a release.
 Pass any accompanying files in `SIZE_FILES`, including required notices,
 to measure the complete distribution. The check reports both sizes in bytes,
-warns above 1,000,000 bytes and fails above 1,500,000 bytes by default.
+warns above 1,000,000 bytes and fails at 1,500,000 bytes by default.
 Set `SIZE_LIMIT` to enforce a different limit.
 
 ## controls
@@ -70,11 +71,19 @@ Set `SIZE_LIMIT` to enforce a different limit.
 WASD move / drive, mouse aim, LMB shoot, F get in/out, shift sprint, space jump / handbrake,
 R reload, Q/E weapons, C crouch, H horn, M map, V camera, tab radio, esc pause. Gamepad works too.
 
+The title and pause menus support the mouse, arrow keys and Enter, or
+gamepad D-pad and A. Escape backs out or resumes from the pause menu.
+Losing window focus pauses gameplay. Settings include volume, camera
+distance, and windowed or borderless fullscreen display.
+
+The original SVG icon in `assets/icon.svg` can also serve as a favicon
+for a web port. The Windows build embeds 16, 32 and 48 pixel variants.
+
 ## Progress
 
 Normal play saves every 30 seconds and on exit. The save restores your
 location on foot, completed story missions, cash, health, armor, stashes,
-inventory, time of day and camera distance. An unfinished mission restarts
+inventory, time of day, camera distance and volume. An unfinished mission restarts
 from its start marker. The default save is
 `%LOCALAPPDATA%/OutOnParole/progress.sav` on Windows and inside
 `$XDG_DATA_HOME/OutOnParole` (or `~/.local/share/OutOnParole`) on Linux.

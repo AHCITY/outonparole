@@ -353,7 +353,7 @@ static float lock_of(const Car *c, float v)
     float wb = fabsf(m->wheel_pos[0].z - m->wheel_pos[2].z);
     // a slide shouldn't bring back parking-speed steering lock
     float speed2 = dot2(c->vel, c->vel);
-    return atanf(wb / (3.75f + speed2 / (0.93f * G * tune[c->model].grip)));
+    return atanf(wb / (3.30f + speed2 / (0.91f * G * tune[c->model].grip)));
 }
 
 static float curve(float x) { return sinf(1.5f * atanf(1.8f * x)); }
@@ -409,9 +409,9 @@ static void step_car(int ci, float dt)
     if (brk > 0.05f && thr < 0.05f && vlong_body < shift_speed && !c->handbrake && !x->no_rev) reverse = true;
     float steer_in = clampf(c->steer, -1, 1);
     if (player) {
-        steer_in *= 0.5f + 0.5f * fabsf(steer_in);
+        steer_in *= 0.66f + 0.34f * fabsf(steer_in);
         float fast = clampf((speed - 5) / 25, 0, 1);
-        float rate = steer_in == 0 ? 14 - 5 * fast : 20 - 11 * fast;
+        float rate = steer_in == 0 ? 21 - 8 * fast : 26 - 16 * fast;
         x->steer_s += (steer_in - x->steer_s) * fminf(rate * dt, 1);
     } else {
         bool turning_in = fabsf(steer_in) > fabsf(x->steer_s) || steer_in * x->steer_s < 0;
@@ -434,7 +434,7 @@ static void step_car(int ci, float dt)
     float vabs = fabsf(vlong_body);
     bool braking_now = false;
     float vm = tn->vmax * 1.05f;
-    if (reverse) fdrive = -0.38f * tn->accel * mass * brk * clampf(1 - vabs * vabs / 110, 0, 1);
+    if (reverse) fdrive = -(player ? 0.47f : 0.38f) * tn->accel * mass * brk * clampf(1 - vabs * vabs / 110, 0, 1);
     else if (thr > 0.05f && vlong_body > -shift_speed && (player || x->shift_s <= 0.1f)) {
         float f = tn->accel * mass * thr * clampf(1 - vlong_body * vlong_body / (vm * vm), 0, 1);
         float boost = 1 + 0.35f * (1 - x->gear / 4.0f);
@@ -443,11 +443,11 @@ static void step_car(int ci, float dt)
     } else if (thr > 0.05f && vlong_body <= -shift_speed) braking_now = true;
     if (player && !c->handbrake && fdrive > 0) {
         float corner = fabsf(x->steer_s) * clampf((speed - 4) / 8, 0, 1);
-        fdrive *= 1 - 0.34f * corner - 0.18f * slide;
+        fdrive *= 1.10f - 0.21f * corner - 0.19f * slide;
     }
     if (brk > 0.05f && vlong_body >= shift_speed) braking_now = true;
     if (brk > 0.05f && vlong_body <= -shift_speed && !reverse) braking_now = true;   // rolling back with nobody reversing
-    float bforce = braking_now ? (vlong_body < 0 ? fmaxf(thr, reverse ? 0 : brk) : brk) * 10.0f * mass : 0;
+    float bforce = braking_now ? (vlong_body < 0 ? fmaxf(thr, reverse ? 0 : brk) : brk) * (player ? 11.8f : 10.0f) * mass : 0;
     if (c->handbrake && !braking_now) bforce = 0;
 
     // suspension geometry
@@ -536,7 +536,7 @@ static void step_car(int ci, float dt)
             if (sat_l && fdrive != 0 && !front && vabs < 18) spinning = true;
             float lat_cap = fmax * sqrtf(fmaxf(0.1f, 1 - (fx / fmax) * (fx / fmax)));
             float slip_t = fabsf(vs) / fmaxf(fabsf(vl), 2.0f);
-            float xs = slip_t / (front ? 0.17f : 0.2f);
+            float xs = slip_t / (player ? (front ? 0.145f : 0.17f) : (front ? 0.17f : 0.2f));
             float fy = lat_cap * curve(xs);
             float stop = mw * fabsf(vs) / dt;
             fy = fminf(fy, stop);
@@ -575,7 +575,7 @@ static void step_car(int ci, float dt)
     (void)side_load;
     if (player && (ground[0] || ground[1]) && (ground[2] || ground[3])) {
         // let the tail swing with the handbrake and settle once it's released
-        float damp = c->handbrake ? 0.55f : 1.15f + 4 * slide;
+        float damp = c->handbrake ? 0.55f : 1.30f + 4.2f * slide;
         torque.y -= c->angvel.y * damp * mass;
         if (!c->handbrake && vlong_body > 0)
             force = Vector3Subtract(force, Vector3Scale(left_h(norm2(fwd)), mass * side_speed * slide * 1.35f));
@@ -1769,6 +1769,7 @@ void cars_draw(int pass)
         float d2 = Vector3DistanceSqr(c->pos, cam.position);
         if (d2 > 450 * 450) continue;
         const CarModel *m = &car_models[c->model];
+        if (!world_sphere_visible(c->pos, 0.65f * (m->size.x + m->size.y + m->size.z))) continue;
         Matrix M = car_matrix(c);
         int flags = 0;
         if (c->lights) flags |= 1;

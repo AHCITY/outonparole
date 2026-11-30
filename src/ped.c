@@ -473,36 +473,42 @@ static void player_foot(const Input *in, float dt)
     float mag = fminf(1, hypotf(in->mx, in->my));
     Vector3 fwd = { sinf(cam_yaw), 0, cosf(cam_yaw) }, right = { -cosf(cam_yaw), 0, sinf(cam_yaw) };
     Vector3 wish = Vector3Add(Vector3Scale(fwd, in->my), Vector3Scale(right, in->mx));
-    if (Vector3Length(wish) > 1) wish = Vector3Normalize(wish);
 
     float want_speed = 0;
     bool sprint = false;
     if (mag > 0.1f) {
-        if (v->crouch) want_speed = SPEED_CROUCH;
-        else if (p->aiming) want_speed = SPEED_AIM;
+        if (v->crouch) want_speed = SPEED_CROUCH * mag;
+        else if (p->aiming) want_speed = SPEED_AIM * mag;
         else if ((in->held & BTN_SPRINT) && mag > 0.5f) { want_speed = SPEED_SPRINT; sprint = true; }
-        else if (mag < 0.6f) want_speed = SPEED_WALK * (mag / 0.6f);
-        else want_speed = SPEED_JOG;
+        else if (mag < 0.6f) want_speed = SPEED_WALK * (mag - 0.1f) * 2;
+        else want_speed = Lerp(SPEED_WALK, SPEED_JOG, (mag - 0.6f) * 2.5f);
         if (water) want_speed = fminf(want_speed, 1.5f);
     }
-    float accel = !v->grounded ? 7 : sprint ? 14 : want_speed > Vector3Length(p->vel) ? 22 : 30;
     Vector3 hv = { p->vel.x, 0, p->vel.z };
-    Vector3 wd = Vector3Length(wish) > 0.01f ? Vector3Normalize(wish) : (Vector3){0};
-    hv = approach(hv, Vector3Scale(wd, want_speed), accel * dt);
+    Vector3 wd = mag > 0.1f ? Vector3Normalize(wish) : (Vector3){0};
+    if (v->grounded && want_speed > 0) {
+        float along = Vector3DotProduct(hv, wd);
+        Vector3 side = Vector3Subtract(hv, Vector3Scale(wd, along));
+        side = approach(side, (Vector3){0}, 58 * dt);
+        float rate = along > want_speed || along < 0 ? 54 : sprint ? 30 : 37;
+        along += Clamp(want_speed - along, -rate * dt, rate * dt);
+        hv = Vector3Add(Vector3Scale(wd, along), side);
+    } else hv = approach(hv, Vector3Scale(wd, want_speed), (v->grounded ? 54 : 7) * dt);
     p->vel.x = hv.x; p->vel.z = hv.z;
     float hs = Vector3Length(hv);
 
     float want_yaw = p->yaw;
     if (p->aiming) want_yaw = cam_yaw;
     else if (mag > 0.1f) want_yaw = atan2f(wd.x, wd.z);
-    p->yaw = turn_to(p->yaw, want_yaw, p->aiming ? 16 : sprint ? 7 : 11, dt);
+    p->yaw = turn_to(p->yaw, want_yaw, p->aiming ? 18 : sprint ? 11 : 16, dt);
 
+    Vector3 start = p->pos;
     p->pos.x += hv.x * dt;
     p->pos.z += hv.z * dt;
     p->pos.x = Clamp(p->pos.x, -WORLD_HALF + 2, WORLD_HALF - 2);
     p->pos.z = Clamp(p->pos.z, -WORLD_HALF + 2, WORLD_HALF - 2);
-    world_push(&p->pos, 0.32f, 1.75f);
-    cars_push(&p->pos, 0.35f);
+    bool bumped = world_push(&p->pos, 0.32f, 1.75f);
+    bumped |= cars_push(&p->pos, 0.35f);
 
     if ((in->hit & BTN_JUMP) && v->grounded && !v->crouch && !water) {
         v->vy = JUMP_MS;
@@ -522,7 +528,8 @@ static void player_foot(const Input *in, float dt)
             else { v->grounded = false; v->vy = 0; v->air_s = 0.3f; }
         }
         if (gy > p->pos.y + 0.001f && gy - p->pos.y > reach) {   // a wall of ground: back out
-            p->pos.x -= hv.x * dt; p->pos.z -= hv.z * dt;
+            p->pos.x = start.x; p->pos.z = start.z;
+            bumped = true;
         }
     } else {
         float before = p->pos.y;
@@ -540,6 +547,12 @@ static void player_foot(const Input *in, float dt)
         if (v->drown_s > 5) ped_damage(PLAYER, 1000, (Vector3){0}, -1, -1);
     } else v->drown_s = fmaxf(0, v->drown_s - dt * 2);
 
+    if (bumped) {
+        hv.x = Clamp((p->pos.x - start.x) / dt, fminf(0, hv.x), fmaxf(0, hv.x));
+        hv.z = Clamp((p->pos.z - start.z) / dt, fminf(0, hv.z), fmaxf(0, hv.z));
+        p->vel.x = hv.x; p->vel.z = hv.z;
+        hs = Vector3Length(hv);
+    }
     v->speed = hs;
     v->land_s = fmaxf(0, v->land_s - dt);
     if (!v->grounded) {

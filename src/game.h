@@ -296,17 +296,22 @@ void audio_close(void);
 void sfx(int id, Vector3 p, float vol, float pitch);
 void voice(int id, Vector3 p, float vol, int ped);  // a spoken line; ped picks the voice (-1: the player's own)
 void audio_tick(float dt);                 // engines, sirens, fire, radio from game state
+void audio_set_paused(bool paused);
+extern int audio_volume;
 void audio_render(float *out, int frames); // stereo interleaved, 44100 Hz; used live and by --record
 
 // ---- hud (hud.c)
 
 void hud_draw(int w, int h);
+enum { MENU_NONE, MENU_PLAY, MENU_TITLE };
+int hud_menu_update(int w, int h);
+void hud_menu_reset(void);
 void hud_msg(const char *text, float secs);
 void hud_big(const char *text, float secs);  // centre screen, e.g. on death
 
 // ---- main.c
 
-enum { MODE_PLAY, MODE_DEAD, MODE_BUSTED, MODE_PAUSE, MODE_MAP };
+enum { MODE_PLAY, MODE_DEAD, MODE_BUSTED, MODE_PAUSE, MODE_MAP, MODE_TITLE };
 extern int mode;
 extern float game_s;        // seconds since start
 extern uint64_t ticks;

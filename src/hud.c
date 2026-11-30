@@ -695,17 +695,18 @@ static void speedo(int w, int h, float S)
     Ped *pl = &peds[PLAYER];
     if (pl->car < 0 || !cars[pl->car].used) return;
     Car *c = &cars[pl->car];
-    float M = fmaxf(18, 30 * S), x = w - M, y = h - M;
+    S = fmaxf(0.35f, S);
+    float M = fmaxf(12, 26 * S), x = w - M, y = h - M;
     int kmh = (int)(fabsf(car_speed(c)) * 3.6f + 0.5f);
     char b[16];
     snprintf(b, sizeof b, "%d", kmh);
-    float size = 64 * S;
-    text("KM/H", x, y - 22 * S, 14 * S, DIM, 2);
-    text(b, x - text_w("KM/H", 14 * S) - 14 * S, y - size - 2 * S, size, INK, 2);
+    float size = 46 * S, unit = fmaxf(7, 12 * S), bottom = y - 15 * S;
+    text("KM/H", x, bottom - unit, unit, INK, 2);
+    text(b, x - text_w("KM/H", unit) - 11 * S, bottom - size, size, INK, 2);
     float hk = Clamp(c->health / 1000, 0, 1);
     Color col = hk < 0.35f ? (fmodf(game_s * 4, 1) < 0.5f ? DANGER : alpha(DANGER, 0.5f)) : ACCENT;
-    bar((Rectangle){ x - 150 * S, y - 12 * S, 150 * S, 6 * S }, hk, col);
-    if (c->health < 150) text("ENGINE FIRE", x, y - size - 28 * S, 13 * S, fmodf(game_s * 4, 1) < 0.5f ? DANGER : DIM, 2);
+    bar((Rectangle){ x - 122 * S, y - 4 * S, 122 * S, 4 * S }, hk, col);
+    if (c->health < 150) text("ENGINE FIRE", x, bottom - size - 20 * S, 13 * S, DANGER, 2);
 }
 
 // ---- full-screen states
@@ -732,31 +733,134 @@ static void end_card(int w, int h, float S)
     text(dead ? "Patched up at Mercy General" : "Released from the Civic Center", w / 2.0f, ty + size + 96 * S, 17 * S, alpha(DIM, k2), 1);
 }
 
-static void pause_screen(int w, int h, float S)
+enum { MENU_ROOT, MENU_SETTINGS, MENU_CONTROLS, MENU_CREDITS };
+static int menu_page, menu_row;
+static const char *const title_rows[] = { "Play", "Settings", "Controls", "Credits" };
+static const char *const pause_rows[] = { "Resume", "Settings", "Controls", "Return to main menu" };
+static const char *const setting_rows[] = { "Volume", "Camera distance", "Display", "Back" };
+
+static float menu_scale(int w, int h)
 {
-    DrawRectangle(0, 0, w, h, (Color){ 4, 5, 8, 190 });
-    float cx = w / 2.0f, y = h * 0.14f;
-    text("PAUSED", cx, y, 64 * S, INK, 1);
-    DrawRectangle((int)(cx - 40 * S), (int)(y + 82 * S), (int)(80 * S), (int)(4 * S), ACCENT);
-    static const char *rows[][2] = {
-        { "W A S D", "Move" }, { "Mouse", "Look" }, { "Left mouse", "Fire / punch" }, { "Right mouse", "Aim" },
-        { "Shift", "Sprint" }, { "Space", "Jump / handbrake" }, { "C or Ctrl", "Crouch" }, { "F or Enter", "Get in / out of a car" },
-        { "R", "Reload" }, { "E and Q / wheel", "Switch weapon" }, { "H", "Horn" }, { "V", "Camera distance" },
-        { "F11", "Fullscreen" }, { "M (hold)", "Map" }, { "Esc or P", "Resume" },
-    };
-    int n = (int)(sizeof rows / sizeof rows[0]);
-    int per = (n + 1) / 2;
-    float keyw = 0;
-    for (int i = 0; i < n; i++) keyw = fmaxf(keyw, text_w(rows[i][0], 17 * S));
-    keyw += 24 * S;
-    float colw = fmaxf(400 * S, keyw + 310 * S), top = y + 130 * S, rowh = 38 * S;
-    for (int i = 0; i < n; i++) {
-        int col = i / per, row = i % per;
-        float x0 = cx - colw + col * colw + 10 * S;
-        text(rows[i][0], x0, top + row * rowh, 17 * S, ACCENT, 0);
-        text(rows[i][1], x0 + keyw, top + row * rowh, 17 * S, INK, 0);
+    return Clamp(fminf(w / 690.0f, h / 510.0f), 0.24f, 1.45f);
+}
+
+static Rectangle menu_item(int w, int h, int row)
+{
+    float s = menu_scale(w, h);
+    return (Rectangle){ 34*s, h * 0.40f + row * 39*s, 326*s, 34*s };
+}
+
+void hud_menu_reset(void) { menu_page = menu_row = 0; }
+
+int hud_menu_update(int w, int h)
+{
+    bool pad = IsGamepadAvailable(0);
+    bool back = IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P) ||
+        (pad && (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT) ||
+                 IsGamepadButtonPressed(0, GAMEPAD_BUTTON_MIDDLE_RIGHT)));
+    if (back) {
+        if (menu_page != MENU_ROOT) hud_menu_reset();
+        else if (mode == MODE_PAUSE) return MENU_PLAY;
+        return MENU_NONE;
     }
-    text("Gamepad: sticks move and look, triggers aim and fire, A jump, Y get in, X reload, back for the map", cx, top + per * rowh + 40 * S, 13 * S, DIM, 1);
+    int count = menu_page <= MENU_SETTINGS ? 4 : 1;
+    if (IsKeyPressed(KEY_UP) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_UP)))
+        menu_row = (menu_row + count - 1) % count;
+    if (IsKeyPressed(KEY_DOWN) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)))
+        menu_row = (menu_row + 1) % count;
+
+    Vector2 pointer = GetMousePosition();
+    bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    bool pointer_moved = Vector2LengthSqr(GetMouseDelta()) > 0.01f;
+    bool click = false;
+    for (int i = 0; i < count; i++) {
+        Rectangle box = menu_item(w, h, i);
+        if (menu_page >= MENU_CONTROLS) box.y = h - 54 * menu_scale(w, h);
+        if (!CheckCollisionPointRec(pointer, box)) continue;
+        if (pressed || pointer_moved) menu_row = i;
+        click = pressed;
+        break;
+    }
+    bool choose = click || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) ||
+        (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
+    if (menu_page == MENU_SETTINGS && menu_row < 3) {
+        int change = 0;
+        if (IsKeyPressed(KEY_LEFT) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_LEFT))) change = -1;
+        if (IsKeyPressed(KEY_RIGHT) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))) change = 1;
+        if (choose && menu_row == 0) change = audio_volume == 10 ? -10 : 1;
+        else if (choose) change = 1;
+        if (change) {
+            if (menu_row == 0) audio_volume = (int)Clamp(audio_volume + change, 0, 10);
+            else if (menu_row == 1) camera_distance_mode = (camera_distance_mode + change + 3) % 3;
+            else ToggleBorderlessWindowed();
+        }
+        return MENU_NONE;
+    }
+    if (!choose) return MENU_NONE;
+    if (menu_page != MENU_ROOT) { hud_menu_reset(); return MENU_NONE; }
+    if (menu_row == 0) return MENU_PLAY;
+    if (menu_row == 3 && mode == MODE_PAUSE) return MENU_TITLE;
+    menu_page = menu_row;
+    menu_row = 0;
+    return MENU_NONE;
+}
+
+static void menu_screen(int w, int h)
+{
+    bool main_menu = mode == MODE_TITLE;
+    float s = menu_scale(w, h), x = 34*s;
+    int width = (int)(395*s);
+    DrawRectangle(0, 0, w, h, (Color){ 7, 10, 17, 99 });
+    DrawRectangle(0, 0, width, h, (Color){ 11, 16, 24, 240 });
+    DrawRectangle(width - (int)(2*s), 0, (int)fmaxf(1, 2*s), h, (Color){ 72, 85, 102, 190 });
+    if (menu_page == MENU_ROOT && main_menu) {
+        text("OUT ON", x, h * 0.13f, 23*s, ACCENT, 0);
+        text("PAROLE", x, h * 0.20f, 57*s, INK, 0);
+    } else {
+        static const char *const headings[] = { "Paused", "Settings", "Controls", "Credits" };
+        text(headings[menu_page], x, h * 0.16f, 38*s, INK, 0);
+    }
+    DrawRectangle((int)x, (int)(h * 0.34f), (int)(58*s), (int)fmaxf(1, 3*s), ACCENT);
+
+    const char *const *rows = menu_page == MENU_SETTINGS ? setting_rows : main_menu ? title_rows : pause_rows;
+    int count = menu_page <= MENU_SETTINGS ? 4 : 1;
+    if (menu_page == MENU_CONTROLS) {
+        static const char *const controls[][2] = {
+            {"WASD", "Move / drive"}, {"Mouse", "Look / aim"}, {"LMB / RMB", "Fire / aim"},
+            {"Shift / Ctrl", "Sprint / crouch"}, {"Space", "Jump / handbrake"}, {"F / Enter", "Enter / exit car"},
+            {"Q E / Wheel", "Switch weapon"}, {"R / H", "Reload / horn"}, {"V / Tab", "Camera / radio"},
+            {"M / F11", "Map / fullscreen"}, {"Esc / P", "Pause"}, {"Gamepad", "Sticks / triggers"}
+        };
+        for (int i = 0; i < (int)(sizeof controls / sizeof controls[0]); i++) {
+            float y = h * 0.38f + i * 20*s;
+            text(controls[i][0], x, y, 12*s, ACCENT, 0);
+            text(controls[i][1], x + 148*s, y, 12*s, INK, 0);
+        }
+    } else if (menu_page == MENU_CREDITS) {
+        text("Game by shaydex-codes", x, h * 0.43f, 14*s, INK, 0);
+        text("Cars by Comrade1280", x, h * 0.49f, 13*s, DIM, 0);
+        text("Models by Quaternius and Kazuma", x, h * 0.54f, 11*s, DIM, 0);
+        text("Audio from Kenney and OpenGameArt", x, h * 0.59f, 11*s, DIM, 0);
+        text("Built with raylib", x, h * 0.65f, 13*s, DIM, 0);
+    }
+    for (int i = 0; i < count; i++) {
+        Rectangle box = menu_item(w, h, i);
+        if (menu_page >= MENU_CONTROLS) box.y = h - 54*s;
+        bool selected = i == menu_row;
+        if (selected) {
+            DrawRectangleRec(box, (Color){ 40, 49, 63, 250 });
+            DrawRectangleRec((Rectangle){ box.x, box.y, 3*s, box.height }, ACCENT);
+        }
+        text(menu_page >= MENU_CONTROLS ? "Back" : rows[i], box.x + 12*s, box.y + 10*s, 15*s, selected ? INK : DIM, 0);
+        if (menu_page == MENU_SETTINGS && i < 3) {
+            static const char *const distances[] = { "Near", "Normal", "Far" };
+            char percent[12];
+            snprintf(percent, sizeof percent, "%d%%", audio_volume * 10);
+            const char *value = i == 0 ? percent : i == 1 ? distances[camera_distance_mode] :
+                IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? "Fullscreen" : "Windowed";
+            text(value, box.x + box.width - 10*s, box.y + 11*s, 12*s, ACCENT, 2);
+        }
+    }
 }
 
 static void full_map(int w, int h, float S)
@@ -821,17 +925,14 @@ static void full_map(int w, int h, float S)
 
 void hud_draw(int w, int h)
 {
-    float S = h / 1080.0f;
-    if (S < 0.5f) S = 0.5f;
+    float S = Clamp(fminf(h / 1080.0f, w / 1250.0f), 0.40f, 1.45f);
     mode_t = mode_since;
     rlDisableBackfaceCulling();
     rlDisableDepthTest();
     BeginBlendMode(BLEND_ALPHA);
 
-    if (mode == MODE_PAUSE) {
-        radar(w, h, S);
-        status(w, h, S);
-        pause_screen(w, h, S);
+    if (mode == MODE_PAUSE || mode == MODE_TITLE) {
+        menu_screen(w, h);
     } else {
         radar(w, h, S);
         status(w, h, S);

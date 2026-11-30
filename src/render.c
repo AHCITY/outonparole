@@ -403,10 +403,10 @@ static const char *VS_MESH = GLSL(
     layout(location = 2) in vec3 aN;
     layout(location = 3) in vec4 aCol;
     uniform mat4 uVP, uModel;
-    out vec3 vPos; out vec3 vN; out vec4 vCol;
+    out vec3 vPos; out vec3 vN; out vec4 vCol; flat out float vMat;
     void main() {
         vec4 w = uModel * vec4(aPos, 1.0);
-        vPos = w.xyz; vN = mat3(uModel) * aN; vCol = aCol;
+        vPos = w.xyz; vN = mat3(uModel) * aN; vCol = aCol; vMat = aCol.a;
         gl_Position = uVP * w;
     });
 
@@ -428,11 +428,11 @@ static const char *VS_SKIN = GLSL(
     });
 
 static const char *FS_CAR = GLSL(
-    in vec3 vPos; in vec3 vN; in vec4 vCol;
+    in vec3 vPos; in vec3 vN; in vec4 vCol; flat in float vMat;
     out vec4 oCol;
     uniform vec4 uTint;
     void main() {
-        int m = int(vCol.a * 255.0 + 0.5), flags = int(uTint.a * 255.0 + 0.5);
+        int m = int(vMat * 255.0 + 0.5), flags = int(uTint.a * 255.0 + 0.5);
         vec3 V = normalize(uCam - vPos);
         vec3 N = normalize(vN);
         if (dot(N, V) < 0.0) N = -N;
@@ -442,8 +442,8 @@ static const char *FS_CAR = GLSL(
         float refl = 0.02, spec = 0.0, rough = 40.0;
         float nv = max(dot(N, V), 0.0);
         float fr = 0.04 + 0.96 * pow(clamp(1.0 - nv, 0.0, 1.0), 5.0);
-        if (m >= 224) { alb = pow(max(uTint.rgb, vec3(1e-4)), vec3(2.2)) * pow(max(lum, 0.0), 0.4); refl = fr * 0.85 + 0.03; spec = 1.0; rough = 140.0; }
-        else if (m >= 96 && m < 160) { alb = vec3(0.012, 0.016, 0.02); refl = 0.18 + 0.8 * fr; spec = 1.0; rough = 220.0; }
+        if (m >= 224) { alb = pow(max(uTint.rgb, vec3(1e-4)), vec3(2.2)) * pow(max(lum, 0.0), 0.57); refl = fr * 0.48 + 0.018; spec = 0.79; rough = 110.0; }
+        else if (m >= 96 && m < 160) { alb = vec3(0.012, 0.016, 0.02); refl = 0.15 + 0.65 * fr; spec = 0.9; rough = 170.0; }
         else if (m >= 160) {
             bool red = base.r > base.b;
             float ph = fract(uTime * 2.6 + (red ? 0.0 : 0.5));
@@ -871,11 +871,11 @@ static void scene_colors(float e)
         float l = skyAmb.x * 0.3f + skyAmb.y * 0.59f + skyAmb.z * 0.11f;
         skyAmb = Vector3Scale(mixv(skyAmb, (Vector3){ l, l, l }, 0.3f), 1.5f);
     }
-    Vector3 nightAmb = { 0.022f, 0.036f, 0.075f };
+    Vector3 nightAmb = { 0.027f, 0.039f, 0.066f };
     S.sky = mixv(nightAmb, skyAmb, day);
     S.gnd = mixv((Vector3){ 0.012f, 0.016f, 0.03f }, Vector3Add(Vector3Scale(S.hor, 0.3f), (Vector3){ 0.14f, 0.12f, 0.1f }), day);
     S.fog = mixv(S.hor, Vector3Scale(S.hor, 0.9f), 0.5f);
-    S.fogden = Lerp(0.00056f, 0.00102f, 1 - day);
+    S.fogden = Lerp(0.00062f, 0.00102f, 1 - day);
     S.night = 1 - smooth(-0.14f, 0.1f, e);
     S.expo = 0.66f + 1.45f * powf(1 - smooth(-0.1f, 0.35f, e), 1.3f);
     S.bloom = Lerp(0.14f, 0.006f, S.night);

@@ -23,8 +23,8 @@ def main():
 
     total = sum(sizes)
     print(f"{args.executable}: {sizes[0]} bytes executable, {total} bytes distribution")
-    if total > args.limit:
-        parser.exit(1, f"Distribution exceeds the {args.limit}-byte limit.\n")
+    if total >= args.limit:
+        parser.exit(1, f"Distribution must be smaller than {args.limit} bytes.\n")
     if total > 1_000_000:
         print("Distribution exceeds the preferred 1,000,000-byte size.")
 

@@ -1,6 +1,7 @@
 #include <math.h>
 #include <string.h>
 #include "ped.h"
+#include "city.h"
 
 #define CLIP_WALK_MS 1.2f
 #define CLIP_JOG_MS 3.0f
@@ -477,10 +478,7 @@ void peds_draw(int pass)
         Vector3 d = Vector3Subtract(p->pos, cam.position);
         float dist2 = d.x * d.x + d.z * d.z;
         if (dist2 > maxd * maxd) continue;
-        if (pass == PASS_MAIN && dist2 > 144) {
-            Vector3 f = Vector3Subtract(cam.target, cam.position);
-            if (d.x * f.x + d.z * f.z < 0) continue;
-        }
+        if (!world_sphere_visible(p->pos, 3.0f)) continue;
         if (p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used) v->xf = seat_xf(p, v);
         draw_char(body_mesh[p->body], v->xf, v->bones, p->pal);
         if (p->hair >= 0) draw_char(hair_mesh[p->hair], v->xf, v->bones, p->pal);

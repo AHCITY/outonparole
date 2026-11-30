@@ -95,6 +95,7 @@ static bool script_step(Input *in)
 }
 
 static uint16_t last_held;
+static int mouse_settle;
 
 static Input read_input(float frame_dt)
 {
@@ -104,11 +105,8 @@ static Input read_input(float frame_dt)
     if (IsKeyDown(KEY_W)) in.my += 1;
     if (IsKeyDown(KEY_S)) in.my -= 1;
     // the first frames after the cursor is captured report one big jump, which spun the camera
-    static int settle;
-    static bool was_hidden;
-    if (IsCursorHidden() != was_hidden) { was_hidden = IsCursorHidden(); settle = 3; }
-    Vector2 md = settle > 0 ? (Vector2){0} : GetMouseDelta();
-    if (settle > 0) settle--;
+    Vector2 md = mouse_settle > 0 ? (Vector2){0} : GetMouseDelta();
+    if (mouse_settle > 0) mouse_settle--;
     in.lx = md.x * 0.0025f;
     in.ly = md.y * 0.0025f;
 
@@ -277,7 +275,7 @@ int main(int argc, char **argv)
     const char *progress = NULL;
     float seconds = 0, hours = 17.5f;
     int w = 1600, h = 900;
-    bool fast = false, hidden = false;
+    bool fast = false, hidden = false, start_play = false;
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
@@ -294,6 +292,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--debug")) { debug_parse(v); i++; }
         else if (!strcmp(a, "--fast")) fast = true;
         else if (!strcmp(a, "--hidden")) hidden = true;
+        else if (!strcmp(a, "--play")) start_play = true;
         else { fprintf(stderr, "unknown option %s\n", a); return 1; }
     }
     bool offscreen = record || script || replay;
@@ -311,11 +310,11 @@ int main(int argc, char **argv)
     InitWindow(offscreen ? 960 : w, offscreen ? 540 : h, "Out on Parole");
     if (!IsWindowReady()) return 1;
     SetExitKey(KEY_NULL);
-    if (!offscreen) DisableCursor();   // macOS shrinks a too-big window itself; SetWindowSize on retina broke raylib's sizes
 
     rng = seed * 2654435761u + 1;
     assets_load();
     render_init();
+    audio_set_paused(!offscreen);
     audio_init();
     world_build(seed);
     day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
@@ -353,6 +352,11 @@ int main(int argc, char **argv)
 
     float acc = 0;
     float next_save = 30;
+    Input pending = {0};
+    int paused_from = MODE_PLAY;
+    bool captured = false, logged_pause = false;
+    uint16_t blocked = 0;
+    if (!offscreen && !start_play && !(hidden && seconds > 0)) mode = MODE_TITLE;
     while (!WindowShouldClose()) {
         if (offscreen) {
             Input in = {0};
@@ -382,27 +386,68 @@ int main(int argc, char **argv)
             continue;
         }
 
-        // frames and ticks don't line up, so input piles up until a tick eats it
-        static Input pending;
+        int width = GetScreenWidth(), height = GetScreenHeight();
+        bool focused = hidden || IsWindowFocused();
+        bool menu = mode == MODE_PAUSE || mode == MODE_TITLE;
         float frame_dt = fminf(GetFrameTime(), 0.1f);
-        Input now = read_input(frame_dt);
-        pending.mx = now.mx; pending.my = now.my; pending.held = now.held;
-        pending.lx += now.lx; pending.ly += now.ly; pending.hit |= now.hit;
-        acc += frame_dt;
-        while (acc >= DT) {
-            if (inputs) fwrite(&pending, sizeof pending, 1, inputs);
-            tick(&pending);
-            pending.lx = pending.ly = 0;
-            pending.hit = 0;
-            acc -= DT;
+        if (menu) {
+            int action = focused ? hud_menu_update(width, height) : MENU_NONE;
+            if (action == MENU_PLAY) {
+                mode = paused_from;
+                if (logged_pause && inputs) fwrite(&(Input){ .hit = BTN_PAUSE }, sizeof pending, 1, inputs);
+                logged_pause = false;
+                hud_menu_reset();
+            } else if (action == MENU_TITLE) {
+                if (progress && paused_from == MODE_PLAY) save_write(progress, seed);
+                mode = MODE_TITLE;
+                hud_menu_reset();
+            }
+        } else {
+            Input now = focused ? read_input(frame_dt) : (Input){0};
+            if (!captured) {
+                blocked = now.held & (BTN_FIRE | BTN_AIM | BTN_ENTER | BTN_JUMP | BTN_PAUSE);
+                now.lx = now.ly = 0;
+            }
+            blocked &= now.held;
+            now.hit &= ~blocked;
+            now.held &= ~blocked;
+            if (!focused || (now.hit & BTN_PAUSE)) {
+                paused_from = mode;
+                mode = MODE_PAUSE;
+                hud_menu_reset();
+                logged_pause = paused_from == MODE_PLAY;
+                if (logged_pause && inputs) fwrite(&(Input){ .hit = BTN_PAUSE }, sizeof pending, 1, inputs);
+            } else {
+                // Preserve one-shot inputs until the fixed simulation tick consumes them.
+                pending.mx = now.mx; pending.my = now.my; pending.held = now.held;
+                pending.lx += now.lx; pending.ly += now.ly; pending.hit |= now.hit;
+                acc += frame_dt;
+                while (acc >= DT) {
+                    if (inputs) fwrite(&pending, sizeof pending, 1, inputs);
+                    tick(&pending);
+                    pending.lx = pending.ly = 0;
+                    pending.hit = 0;
+                    acc -= DT;
+                }
+            }
         }
+        bool want_capture = focused && mode != MODE_PAUSE && mode != MODE_TITLE;
+        if (captured != want_capture) {
+            captured = want_capture;
+            if (captured) { DisableCursor(); mouse_settle = 3; }
+            else EnableCursor();
+            audio_set_paused(!captured);
+            pending = (Input){0};
+            acc = 0;
+        }
+        if (menu && want_capture)
+            blocked = read_input(0).held & (BTN_FIRE | BTN_AIM | BTN_ENTER | BTN_JUMP | BTN_PAUSE);
         if (seconds > 0 && game_s >= seconds) break;
         if (progress && game_s >= next_save && mode == MODE_PLAY) {
             save_write(progress, seed);
             next_save = game_s + 30;
         }
-        if (mode == MODE_PAUSE) EnableCursor(); else if (IsCursorHidden() == false) DisableCursor();
-        if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+        if (focused && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
 
         BeginDrawing();
         render_frame(GetScreenWidth(), GetScreenHeight());
