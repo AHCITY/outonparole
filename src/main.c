@@ -40,11 +40,11 @@ static float script_look_x, script_look_y;
 static uint16_t script_tap;
 
 static const char *btn_names[] = { "fire", "aim", "jump", "sprint", "enter", "reload", "next", "prev",
-                                   "horn", "map", "pause", "cam", "radio", "crouch" };
+                                   "horn", "map", "pause", "cam", "radio", "crouch", "headlights", "garage" };
 
 static uint16_t btn_bit(const char *name)
 {
-    for (int i = 0; i < 14; i++)
+    for (int i = 0; i < 16; i++)
         if (!strcmp(name, btn_names[i])) return 1 << i;
     fprintf(stderr, "script: unknown button %s\n", name);
     return 0;
@@ -125,9 +125,17 @@ static Input read_input(float frame_dt)
     if (IsKeyDown(KEY_LEFT_SHIFT)) h |= BTN_SPRINT;
     if (IsKeyDown(KEY_F) || IsKeyDown(KEY_ENTER)) h |= BTN_ENTER;
     if (IsKeyDown(KEY_R)) h |= BTN_RELOAD;
-    if (IsKeyDown(KEY_E) || GetMouseWheelMove() < 0) h |= BTN_NEXT;
-    if (IsKeyDown(KEY_Q) || GetMouseWheelMove() > 0) h |= BTN_PREV;
-    if (IsKeyDown(KEY_H)) h |= BTN_HORN;
+    bool driving = peds[PLAYER].car >= 0;
+    float wheel = GetMouseWheelMove();
+    if (!driving && (IsKeyDown(KEY_E) || wheel < 0)) h |= BTN_NEXT;
+    if (!driving && (IsKeyDown(KEY_Q) || wheel > 0)) h |= BTN_PREV;
+    if (driving && IsKeyDown(KEY_E)) h |= BTN_HORN;
+    if (driving && IsKeyDown(KEY_H)) h |= BTN_HEADLIGHT;
+    if (IsKeyDown(KEY_G)) h |= BTN_GARAGE;
+    if (garage_open()) {
+        if (IsKeyDown(KEY_DOWN) || wheel < 0) h |= BTN_NEXT;
+        if (IsKeyDown(KEY_UP) || wheel > 0) h |= BTN_PREV;
+    }
     if (IsKeyDown(KEY_M)) h |= BTN_MAP;
     if (IsKeyDown(KEY_ESCAPE) || IsKeyDown(KEY_P)) h |= BTN_PAUSE;
     if (IsKeyDown(KEY_V)) h |= BTN_CAM;
@@ -155,10 +163,14 @@ static Input read_input(float frame_dt)
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_RIGHT_TRIGGER_1)) h |= BTN_NEXT;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_TRIGGER_1)) h |= BTN_PREV;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_THUMB)) h |= BTN_HORN;
+        if (driving && IsGamepadButtonDown(0, GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) h |= BTN_HEADLIGHT;
+        if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_UP)) h |= garage_open() ? BTN_PREV : BTN_GARAGE;
+        if (garage_open() && IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)) h |= BTN_NEXT;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_MIDDLE_LEFT)) h |= BTN_MAP;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_MIDDLE_RIGHT)) h |= BTN_PAUSE;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_RIGHT_THUMB)) h |= BTN_CAM;
-        if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT)) h |= BTN_RADIO;
+        if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
+            h |= garage_open() ? BTN_GARAGE : BTN_RADIO;
     }
     in.held = h;
     in.hit = h & ~last_held;
@@ -218,15 +230,16 @@ static void tick(const Input *in)
     if (mode == MODE_PLAY && (in->hit & BTN_PAUSE)) { mode = MODE_PAUSE; return; }
 
     world_tick(DT);
-    peds_tick(in, DT);
+    const Input *active = garage_tick(in) ? &(Input){0} : in;
+    peds_tick(active, DT);
     cars_tick(DT);
-    combat_tick(in, DT);
-    jobs_tick(in, DT);
-    missions_tick(in, DT);
+    combat_tick(active, DT);
+    jobs_tick(active, DT);
+    missions_tick(active, DT);
     hud_navigation_tick();
     cops_tick(DT);
     fx_tick(DT);
-    camera_update(in, DT);
+    camera_update(active, DT);
     audio_tick(DT);
 
     if (mode == MODE_DEAD || mode == MODE_BUSTED) {
@@ -369,6 +382,7 @@ int main(int argc, char **argv)
     audio_set_paused(!offscreen);
     audio_init();
     world_build(seed);
+    garage_init(progress, seed);
     if (!offscreen) hud_prepare();
     day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
     respawn(police_pos);

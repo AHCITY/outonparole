@@ -238,3 +238,28 @@ void settings_write(const char *path)
         (!read_words(name, old, 7) || memcmp(old, data, 6 * sizeof(uint32_t))))
         write_words(name, data, 7);
 }
+
+bool garage_read(const char *path, uint32_t seed, uint32_t data[6])
+{
+    char name[768];
+    uint32_t record[9];
+    if (!sibling(name, path, "garage")) return false;
+    FILE *file = fopen(name, "rb");
+    if (!file) return !FileExists(name);
+    fclose(file);
+    if (!read_words(name, record, 9) || record[0] != 0x3147524f || record[1] != seed) return false;
+    for (int i = 2; i < 8; i += 3)
+        if (record[i] && (record[i] > CAR_MODELS || record[i+1] & 0xfc000000u ||
+            (record[i+1] >> 24) == 3 || !isfinite(bits_float(record[i+2])) ||
+            bits_float(record[i+2]) <= 0 || bits_float(record[i+2]) > 1000)) return false;
+    memcpy(data, record + 2, 6 * sizeof(uint32_t));
+    return true;
+}
+
+bool garage_write(const char *path, uint32_t seed, const uint32_t data[6])
+{
+    char name[768];
+    uint32_t record[9] = {0x3147524f, seed};
+    memcpy(record + 2, data, 6 * sizeof(uint32_t));
+    return sibling(name, path, "garage") && write_words(name, record, 9);
+}

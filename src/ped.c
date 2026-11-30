@@ -343,7 +343,7 @@ static void leave_car(int i, bool panic)
 
 void ped_exit_car(int i, bool panic)
 {
-    if (i > 0 && i < MAX_PEDS && peds[i].used && peds[i].car >= 0 && cars[peds[i].car].used) leave_car(i, panic);
+    if (i >= 0 && i < MAX_PEDS && peds[i].used && peds[i].car >= 0 && cars[peds[i].car].used) leave_car(i, panic);
 }
 
 static void jack(int d, int ci)
@@ -584,6 +584,7 @@ static void player_car(const Input *in, float dt)
     c->brake = fmaxf(-in->my, 0);
     c->handbrake = (in->held & BTN_JUMP) != 0;
     c->horn = (in->held & BTN_HORN) != 0;
+    if (in->hit & BTN_HEADLIGHT) c->lights_mode = c->lights ? 2 : 1;
     p->aiming = false;
     v->speed = 0;
     anim_to(PLAYER, A_DRIVE, 0);

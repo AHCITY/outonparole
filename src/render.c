@@ -207,16 +207,20 @@ static const char *FS_COMMON = GLSL(
         return c;
     }
     float shadow_at(vec3 p, vec3 n, float ndl) {
+        if (uShInfo.w < 0.5) return 1.0;
         float k = uShInfo.x;
         vec3 q = p + n * k * 1.8 + uLDir * k * 0.6;
         vec3 c = (uLVP * vec4(q, 1.0)).xyz * 0.5 + 0.5;
         if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || c.z > 1.0) return 1.0;
         float bias = (0.05 + 0.12 * (1.0 - ndl)) / uShInfo.y;
-        float s = 0.0;
-        for (int i = -1; i <= 1; i++)
-            for (int j = -1; j <= 1; j++)
-                s += texture(uShadow, vec3(c.xy + vec2(i, j) * uShInfo.z, c.z - bias));
-        s /= 9.0;
+        float s = texture(uShadow, vec3(c.xy, c.z - bias));
+        if (uShInfo.w > 1.5) {
+            for (int i = -1; i <= 1; i++)
+                for (int j = -1; j <= 1; j++)
+                    if (i != 0 || j != 0)
+                        s += texture(uShadow, vec3(c.xy + vec2(i, j) * uShInfo.z, c.z - bias));
+            s /= 9.0;
+        }
         float e = max(abs(c.x - 0.5), abs(c.y - 0.5)) * 2.0;
         return mix(s, 1.0, smoothstep(0.75, 1.0, e));
     }
@@ -264,7 +268,7 @@ static const char *FS_WORLD = GLSL(
         float ca = 1.0;
         if (cut) {
             ca = clamp((t.a - 0.5) / max(fwidth(t.a), 0.0001) + 0.5, 0.0, 1.0);
-            if (ca <= 0.0) discard;
+            if (ca <= 0.0 || (uShInfo.z < 0.0 && t.a < 0.5)) discard;
         }
         vec3 V = uCam - vPos;
         float dist = length(V);
@@ -455,8 +459,8 @@ static const char *FS_CAR = GLSL(
             alb *= 0.2;
         }
         else if (m >= 48) {
-            float lit = max(uNight, (flags & 1) != 0 ? 0.35 : 0.0);
-            emis = mix(vec3(1.0, 0.93, 0.78) * 0.35, vec3(0.9, 0.55, 0.26), lit);
+            float lit = (flags & 1) != 0 ? mix(2.25, 1.05, uNight) : 0.035;
+            emis = vec3(1.0, 0.87, 0.68) * lit;
             alb = base * 0.5;
         }
         else if (m >= 16) {
@@ -603,7 +607,8 @@ static const char *FS_COMPOSE = GLSL(
     vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
     vec3 enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
     void main() {
-        vec3 c = texture(uSrc, vUV).rgb * uExpo + texture(uSrc2, vUV).rgb * uBloom;
+        vec3 c = texture(uSrc, vUV).rgb * uExpo;
+        if (uBloom > 0.0) c += texture(uSrc2, vUV).rgb * uBloom;
         if (any(isnan(c))) c = vec3(0.0);
         c = aces(c);
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -739,6 +744,9 @@ static void make_targets(int w, int h)
     glGenRenderbuffers(1, &T.msaa_col);
     glBindRenderbuffer(GL_RENDERBUFFER, T.msaa_col);
     int samples = 1 << render_quality;
+    GLint maximum;
+    glGetIntegerv(GL_MAX_SAMPLES, &maximum);
+    if (samples > maximum) samples = maximum;
     glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA16F, w, h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, T.msaa_col);
     glGenRenderbuffers(1, &T.msaa_depth);
@@ -896,13 +904,16 @@ static void shadow_matrix(Vector3 center)
     Vector3 ld = S.ldir;
     if (ld.y > 0.97f) ld = Vector3Normalize((Vector3){ ld.x, 0.97f, ld.z + 0.1f });
     Matrix lv = MatrixLookAt(Vector3Scale(ld, 300), (Vector3){ 0 }, up);
-    float texel = 2 * SH_HALF / shadow_size;
+    float half = render_quality == 2 ? SH_HALF : 55;
+    float texel = 2 * half / shadow_size;
     Vector3 c = Vector3Transform(center, lv);
     c.x = floorf(c.x / texel) * texel;
     c.y = floorf(c.y / texel) * texel;
-    Matrix o = MatrixOrtho(c.x - SH_HALF, c.x + SH_HALF, c.y - SH_HALF, c.y + SH_HALF, -c.z - 400, -c.z + 400);
+    Matrix o = MatrixOrtho(c.x - half, c.x + half, c.y - half, c.y + half, -c.z - 400, -c.z + 400);
     S.lvp = MatrixMultiply(lv, o);
-    S.shinfo[0] = texel; S.shinfo[1] = 800; S.shinfo[2] = 1.0f / shadow_size; S.shinfo[3] = 1;
+    S.shinfo[0] = texel; S.shinfo[1] = 800;
+    S.shinfo[2] = (render_quality ? 1.0f : -1.0f) / shadow_size;
+    S.shinfo[3] = render_quality;
 }
 
 static void collect_lights(void)
@@ -964,7 +975,8 @@ static void post(GLuint out_fbo, const GLint *vp)
     glDisable(GL_CULL_FACE);
     stamp++;
     // bloom pyramid
-    for (int i = 0; i < NB; i++) {
+    int levels = render_quality == 2 ? NB : render_quality == 1 ? 3 : 0;
+    for (int i = 0; i < levels; i++) {
         Prog *p = i == 0 ? &pr_bright : &pr_down;
         use(p);
         glBindFramebuffer(GL_FRAMEBUFFER, T.b_fbo[i]);
@@ -979,7 +991,7 @@ static void post(GLuint out_fbo, const GLint *vp)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     use(&pr_up);
-    for (int i = NB - 2; i >= 0; i--) {
+    for (int i = levels - 2; i >= 0; i--) {
         glBindFramebuffer(GL_FRAMEBUFFER, T.b_fbo[i]);
         glViewport(0, 0, T.bw[i], T.bh[i]);
         glBindTexture(GL_TEXTURE_2D, T.b_tex[i + 1]);
@@ -989,8 +1001,9 @@ static void post(GLuint out_fbo, const GLint *vp)
     }
     glDisable(GL_BLEND);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, T.ldr_fbo);
-    glViewport(0, 0, T.w, T.h);
+    glBindFramebuffer(GL_FRAMEBUFFER, levels ? T.ldr_fbo : out_fbo);
+    if (levels) glViewport(0, 0, T.w, T.h);
+    else glViewport(vp[0], vp[1], vp[2], vp[3]);
     use(&pr_compose);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, T.res_tex);
@@ -999,9 +1012,10 @@ static void post(GLuint out_fbo, const GLint *vp)
     glUniform1i(pr_compose.u[U_SRC], 0);
     glUniform1i(pr_compose.u[U_SRC2], 1);
     glUniform1f(pr_compose.u[U_EXPO], S.expo);
-    glUniform1f(pr_compose.u[U_BLOOM], S.bloom);
+    glUniform1f(pr_compose.u[U_BLOOM], levels ? S.bloom : 0);
     glUniform4fv(pr_compose.u[U_GRADE], 1, S.grade);
     fullscreen();
+    if (!levels) return;
 
     glBindFramebuffer(GL_FRAMEBUFFER, out_fbo);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
@@ -1023,9 +1037,6 @@ void render_frame(int w, int h)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
     glGetIntegerv(GL_VIEWPORT, vp);
     static int last_quality = -1;
-    static const float scale[] = {0.62f, 0.8f, 1};
-    w = (int)fmaxf(1, w * scale[render_quality]);
-    h = (int)fmaxf(1, h * scale[render_quality]);
     if (w != T.w || h != T.h || render_quality != last_quality) make_targets(w, h);
     last_quality = render_quality;
     int desired = 1024 << render_quality;
@@ -1061,6 +1072,7 @@ void render_frame(int w, int h)
     Vector3 center = Vector3Add(eye, Vector3Scale(fwd, 55.0f));
     center.y = Clamp(center.y - fwd.y * 0, 0, 40);
     shadow_matrix(center);
+    cars_light_emit();
     collect_lights();
 
     stamp++;
@@ -1068,7 +1080,7 @@ void render_frame(int w, int h)
     world_frame();
 
     // shadow pass
-    bool shadows = S.lcol.x + S.lcol.y + S.lcol.z > 0.02f;
+    bool shadows = render_quality > 0 && S.lcol.x + S.lcol.y + S.lcol.z > 0.02f;
     if (shadows) {
         cur_pass = PASS_SHADOW;
         glBindFramebuffer(GL_FRAMEBUFFER, shadow_fbo);
@@ -1082,17 +1094,14 @@ void render_frame(int w, int h)
         glPolygonOffset(2.0f, 4.0f);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         use(&pr_shw);
-        world_cull(S.lvp, center, SH_HALF * 1.6f);
+        world_cull(S.lvp, center, render_quality == 2 ? SH_HALF * 1.6f : 88);
         world_draw_part(GEO_SOLID);
         cars_draw(PASS_SHADOW);
         peds_draw(PASS_SHADOW);
         cops_draw(PASS_SHADOW);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glDisable(GL_POLYGON_OFFSET_FILL);
-    } else {
-        glBindFramebuffer(GL_FRAMEBUFFER, shadow_fbo);
-        glClear(GL_DEPTH_BUFFER_BIT);
-    }
+    } else S.shinfo[3] = 0;
 
     // main pass
     cur_pass = PASS_MAIN;

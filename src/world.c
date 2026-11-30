@@ -23,7 +23,9 @@ static void thread_join(Thread *t) { pthread_join(*t, NULL); }
 Lane *lanes; int nlanes;
 WalkNode *walk; int nwalk;
 Shop *shops; int nshops;
-Vector3 hospital_pos, police_pos;
+Vector3 hospital_pos, police_pos, garage_pos;
+static Vector3 garages[128];
+static int ngarages;
 GLuint world_tex, sig_tex;
 Vector2 layer_cells[L_COUNT];
 
@@ -103,7 +105,6 @@ static void p_asphalt(float u, float v, int ix, int iy, float *c)
     if (cr < 0.006f) b *= 0.5f + cr * 80;
     float cr2 = fabsf(tn(u, v, 3, 3, .8f, .6f) - 0.5f);
     if (cr2 < 0.004f) b *= 0.55f + cr2 * 100;
-    if (u > .18f && u < .48f && v > .30f && v < .43f) { b = b * 0.8f + 0.01f; if (u < .185f || u > .475f || v < .305f || v > .425f) b *= 0.6f; }
     float o = tn(u, v, 4, 4, .1f, .9f);
     if (o > 0.8f) b *= mixf(1, .78f, sm(.8f, .88f, o));
     RGB(b * 0.98f, b, b * 1.04f);
@@ -1304,14 +1305,11 @@ static void patches_and_manholes(Vector3 a, Vector3 b, float hw)
             o.y = 0.014f;
             quadv(GEO_GROUND, o, Vector3Scale(s, 0.8f), Vector3Scale(dir, 0.8f), 0, 0, 1, 1, mf(M(L_MANHOLE, 0xffffff), F_CUT | F_DECAL, 0));
         } else {
-            float pw = rf(1.2f, 2.4f), pl = rf(2.5f, 6.0f);
+            float pw = fminf(rf(1.2f, 2.4f), 2 * (hw - fabsf(off) - 0.25f)), pl = rf(2.5f, 6.0f);
             Vector3 o = Vector3Subtract(p, Vector3Scale(s, pw * 0.5f));
-            o.y = 0.013f;
-            Mat pm = mf(M(L_ASPHALT, (int)(rf(0.62f, 0.86f) * 255) * 0x010101), F_DECAL, 0);
-            Vector3 su = Vector3Scale(s, pw), dl = Vector3Scale(dir, pl);
-            float us = 1.0f / layer_size[L_ASPHALT];
-            quad_pn(GEO_GROUND, o, Vector3Add(o, su), Vector3Add(Vector3Add(o, su), dl), Vector3Add(o, dl), V3(0, 1, 0),
-                    o.x * us, o.z * us, (o.x + su.x) * us, (o.z + su.z) * us, pm);
+            Mat pm = mf(M(L_ASPHALT, (int)(rf(0.89f, 0.97f) * 255) * 0x010101), F_DECAL, 0);
+            Vector3 end = Vector3Add(o, Vector3Add(Vector3Scale(s, pw), Vector3Scale(dir, pl)));
+            hq(GEO_GROUND, o.x, o.z, end.x, end.z, 0.011f, pm);
         }
     }
 }
@@ -1617,6 +1615,7 @@ static void house(Rect lot, int face)
         float ga, gb, gc;
         side_span(gr, face, &ga, &gb, &gc);
         vf(GEO_SOLID, face, ga + 0.4f, gb - 0.4f, gc + off, SWY, SWY + 2.4f, M(L_GARAGE, 0xf4f0e8), 0, 1, 0, 1);
+        if (ngarages < 128) garages[ngarages++] = side_pt(gr, face, (gb - ga) * 0.5f, 5, SWY);
         add_box(gr.x0, 0, gr.z0, gr.x1, SWY + gh, gr.z1);
         hip_roof(gr, SWY + gh, 0.9f, 0.3f, M(L_SHINGLE, shing[ri(4)]));
     }
@@ -2571,7 +2570,8 @@ void world_tick(float dt)
 {
     clock_s += dt;
     sig_update();
-    day_hours += dt / 60.0f;
+    // One simulated hour takes 18 seconds of active play.
+    day_hours += dt / 18.0f;
     if (day_hours >= 24) day_hours -= 24;
 }
 
@@ -3141,6 +3141,18 @@ void world_build(uint32_t seed)
     build_lanes();
     build_walk();
     grids_build();
+    float best = 1e9f;
+    for (int i = 0; i < ngarages; i++) {
+        Vector3 p = garages[i];
+        int lane = nearest_lane(p, 20);
+        if (lane < 0 || world_push(&p, 0.5f, 1.75f)) continue;
+        float score = fabsf(Vector3Distance(p, police_pos) - 75);
+        if (score < best) { garage_pos = p; best = score; }
+    }
+    if (best > 25) {
+        int node = nearest_walk(Vector3Add(police_pos, V3(0, 0, 75)), 40);
+        if (node >= 0) garage_pos = walk[node].p;
+    }
     upload();
     for (int g = 0; g < 256; g++) sig_off[g] = rf(0, 33);
     sig_update();

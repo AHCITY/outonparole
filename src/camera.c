@@ -35,6 +35,27 @@ static float clear_dist(Vector3 from, Vector3 dir, float want)
     return want;
 }
 
+// Push the lens outside the model's local bounds, including room for the near plane.
+static Vector3 clear_car(const Car *car, Vector3 point)
+{
+    BoundingBox b = car_models[car->model].bounds;
+    Matrix xf = car_matrix(car);
+    Vector3 p = Vector3Transform(point, MatrixInvert(xf));
+    const float pad = 0.44f;
+    float gap[] = {p.x - b.min.x + pad, b.max.x + pad - p.x,
+                   p.y - b.min.y + pad, b.max.y + pad - p.y,
+                   p.z - b.min.z + pad, b.max.z + pad - p.z};
+    int best = 0;
+    for (int i = 0; i < 6; i++) {
+        if (gap[i] <= 0) return point;
+        if (i != 2 && gap[i] < gap[best]) best = i; // never push down through the road
+    }
+    if (best < 2) p.x += best == 0 ? -gap[best] : gap[best];
+    else if (best == 3) p.y += gap[best];
+    else p.z += best == 4 ? -gap[best] : gap[best];
+    return Vector3Transform(p, xf);
+}
+
 static void foot_cam(const Input *in, float dt, Vector3 *pos, Vector3 *tgt, float *fov)
 {
     Ped *p = &peds[PLAYER];
@@ -181,6 +202,7 @@ void camera_update(const Input *in, float dt)
             cam.position = Vector3Add(pivot_s, Vector3Scale(dir, clear_dist(pivot_s, dir, len)));
         }
     }
+    if (incar) cam.position = clear_car(&cars[p->car], cam.position);
     cam.up = (Vector3){ 0, 1, 0 };
     float fov = Lerp(ff, cf, k);
     cam.fovy = started ? cam.fovy + (fov - cam.fovy) * (1 - expf(-8 * dt)) : fov;

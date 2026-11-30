@@ -476,6 +476,9 @@ static void draw_parts(bool additive)
     for (int i = 0; i < MAX_PART; i++) {
         Part *q = &parts[i];
         if (q->life <= 0 || q->add != additive) continue;
+        if (render_quality < 2 && (q->kind == FX_SMOKE || q->kind == FX_DUST) &&
+            (i % (render_quality ? 3 : 2) == 0 ||
+             Vector3DistanceSqr(q->p, cam.position) > (render_quality ? 160*160 : 85*85))) continue;
         float t = 1 - q->life / q->max;
         float s = Lerp(q->s0, q->s1, t);
         Vector4 c = col_at(q, t);

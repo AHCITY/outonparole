@@ -33,7 +33,7 @@ static void rd_deltas(Rd *r, int n, int cols, uint16_t *out)
     r->p += 2 * n;
 }
 
-static Mesh rd_mesh(Rd *r)
+static Mesh rd_mesh(Rd *r, CarModel *car)
 {
     Mesh m = { 0 };
     int n = rd16(r), nt = rd16(r), skinned = rd8(r);
@@ -89,6 +89,28 @@ static Mesh rd_mesh(Rd *r)
         m.indices[i] = idx;
     }
     r->p += 2 * ni;
+    if (car) {
+        Vector3 lamps[2] = {0};
+        int count[2] = {0};
+        for (int i = 0; i < n; i++) {
+            const float *p = m.vertices + i * 3;
+            unsigned char *c = m.colors + i * 4;
+            // Some source meshes bake the original cyan paint into trim and
+            // optic edges that were excluded from the body paint mask.
+            if (((c[3] == CM_PLAIN && p[1] > 0.35f) || c[3] == CM_HEAD) &&
+                c[1] > c[0] + 27 && c[2] > c[0] + 27) {
+                unsigned char shade = (unsigned char)((c[0] * 2 + c[1] + c[2]) / 5);
+                c[0] = c[1] = c[2] = shade;
+            }
+            if (c[3] != CM_HEAD) continue;
+            int side = p[0] > 0;
+            lamps[side] = Vector3Add(lamps[side], (Vector3){p[0], p[1], p[2]});
+            count[side]++;
+        }
+        for (int side = 0; side < 2; side++)
+            car->lamp[side] = count[side] ? Vector3Scale(lamps[side], 1.0f / count[side]) :
+                (Vector3){(side ? 0.35f : -0.35f) * car->size.x, 0.46f, car->size.z * 0.5f};
+    }
     UploadMesh(&m, false);
     return m;
 }
@@ -145,27 +167,28 @@ static void rd_cars(Rd *r)
         c->size = (Vector3){ rdf(r), rdf(r), rdf(r) };
         c->seat = (Vector3){ rdf(r), rdf(r), rdf(r) };
         c->mass_kg = rdf(r);
-        c->wheel = rd_mesh(r);
-        c->body = rd_mesh(r);
+        c->wheel = rd_mesh(r, NULL);
+        c->body = rd_mesh(r, c);
+        c->bounds = GetMeshBoundingBox(c->body);
     }
 }
 
 static void rd_chars(Rd *r)
 {
     rd_skeleton(r);
-    for (int i = 0; i < BODY_COUNT; i++) body_mesh[i] = rd_mesh(r);
-    for (int i = 0; i < HAIR_COUNT; i++) hair_mesh[i] = rd_mesh(r);
+    for (int i = 0; i < BODY_COUNT; i++) body_mesh[i] = rd_mesh(r, NULL);
+    for (int i = 0; i < HAIR_COUNT; i++) hair_mesh[i] = rd_mesh(r, NULL);
 }
 
 static void rd_guns(Rd *r)
 {
-    for (int i = W_PISTOL; i < W_COUNT; i++) gun_mesh[i] = rd_mesh(r);
+    for (int i = W_PISTOL; i < W_COUNT; i++) gun_mesh[i] = rd_mesh(r, NULL);
 }
 
 static void rd_heli(Rd *r)
 {
-    heli_mesh[0] = rd_mesh(r);
-    heli_mesh[1] = rd_mesh(r);
+    heli_mesh[0] = rd_mesh(r, NULL);
+    heli_mesh[1] = rd_mesh(r, NULL);
 }
 
 static void rd_clips(Rd *r)

@@ -14,5 +14,9 @@ void missions_restore(unsigned completed);
 uint32_t stash_mask(void);
 void stash_restore(uint32_t mask);
 void jobs_reset(void);
+void garage_init(const char *path, uint32_t seed);
+bool garage_tick(const Input *in);
+bool garage_open(void);
+int garage_view(int *row, bool *listing, Color paints[2], char entries[2][32]);
 
 #endif

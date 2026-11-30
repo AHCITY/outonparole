@@ -17,7 +17,7 @@ enum {
     BTN_FIRE = 1 << 0, BTN_AIM = 1 << 1, BTN_JUMP = 1 << 2, BTN_SPRINT = 1 << 3,
     BTN_ENTER = 1 << 4, BTN_RELOAD = 1 << 5, BTN_NEXT = 1 << 6, BTN_PREV = 1 << 7,
     BTN_HORN = 1 << 8, BTN_MAP = 1 << 9, BTN_PAUSE = 1 << 10, BTN_CAM = 1 << 11,
-    BTN_RADIO = 1 << 12, BTN_CROUCH = 1 << 13,
+    BTN_RADIO = 1 << 12, BTN_CROUCH = 1 << 13, BTN_HEADLIGHT = 1 << 14, BTN_GARAGE = 1 << 15,
 };
 
 typedef struct {
@@ -40,6 +40,8 @@ typedef struct {
     Vector3 size;         // bounding box extents (full width, height, length)
     Vector3 seat;         // driver seat, model space
     float mass_kg;
+    BoundingBox bounds;
+    Vector3 lamp[2];
 } CarModel;
 // model space for cars: origin on the ground under the middle of the wheelbase, +z forward, +x is the car's left
 
@@ -116,7 +118,7 @@ typedef struct { Vector3 door, inside; float yaw; int kind; float robbed_at; } S
 extern Lane *lanes; extern int nlanes;
 extern WalkNode *walk; extern int nwalk;
 extern Shop *shops; extern int nshops;
-extern Vector3 hospital_pos, police_pos;
+extern Vector3 hospital_pos, police_pos, garage_pos;
 
 void world_build(uint32_t seed);
 void world_tick(float dt);                      // traffic lights
@@ -154,6 +156,7 @@ typedef struct {
     int target;            // cop: ped they chase
     float ai_timer, stuck_s;
     bool siren, horn, lights;
+    uint8_t lights_mode;   // automatic, forced on, forced off
     float rpm;             // 0..1 for the engine sound
     float skid;            // 0..1 for tyre squeal
 } Car;
@@ -168,9 +171,11 @@ Vector3 car_fwd(const Car *c);
 float car_speed(const Car *c);          // signed, m/s along forward
 void cars_tick(float dt);
 void cars_draw(int pass);
+void cars_light_emit(void);
 int  car_near(Vector3 p, float r);      // closest car within r, or -1
 bool cars_push(Vector3 *p, float radius);  // keep a person out of car bodies, true on contact
 bool car_submerged(const Car *c);
+bool car_parking_clear(Vector3 pos, float yaw, int model);
 void world_bound(Vector3 *pos, Vector3 *vel, float margin);
 void car_drive_to(int c, Vector3 target, float speed_ms, bool reckless); // sets pedals/steer toward a point (cops, fleeing)
 
@@ -250,7 +255,7 @@ void cops_reset(void);
 
 // ---- jobs and missions (jobs.c, missions.c)
 
-enum { MK_MISSION, MK_TARGET, MK_SHOP, MK_RESPRAY, MK_EXPORT, MK_STASH, MK_COUNT };
+enum { MK_MISSION, MK_TARGET, MK_SHOP, MK_RESPRAY, MK_EXPORT, MK_STASH, MK_GARAGE, MK_COUNT };
 #define MAX_MARKERS 16
 
 void marker_set(int slot, Vector3 p, int kind);   // hud.c shows it on the radar, the map and as a beacon; kind < 0 clears

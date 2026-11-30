@@ -6,6 +6,7 @@
 #include "rlgl.h"
 #include "combat.h"
 #include "cops.h"
+#include "jobs.h"
 
 #define MAP_PX 2048
 #define MAP_M 1280.0f
@@ -338,10 +339,10 @@ static const char *district(Vector3 p)
 
 static struct { Vector3 p; int kind; } marks[MAX_MARKERS];   // kind is stored plus one, 0 is empty
 static char objective[72];
-static const char mk_glyph[MK_COUNT][2] = { "M", "", "G", "R", "E", "?" };
+static const char mk_glyph[MK_COUNT][2] = { "M", "", "G", "R", "E", "?", "G" };
 static const Color mk_col[MK_COUNT] = {
     { 255, 153, 51, 255 }, { 255, 214, 64, 255 }, { 120, 200, 140, 255 },
-    { 190, 120, 230, 255 }, { 80, 190, 230, 255 }, { 238, 240, 244, 255 },
+    { 190, 120, 230, 255 }, { 80, 190, 230, 255 }, { 238, 240, 244, 255 }, { 112, 217, 204, 255 },
 };
 
 // Shared by both maps. Lane links include the curved connectors across intersections.
@@ -351,7 +352,14 @@ static Vector3 route[ROUTE_POINTS], route_goal, waypoint;
 static int route_n, route_first, route_marker = -1;
 static bool waypoint_set;
 static float route_check;
-static const Color ROUTE_INK = { 255, 214, 64, 255 };
+static const Color ROUTE_INK = { 255, 155, 29, 255 };
+
+static void route_pin(Vector2 p, float r)
+{
+    diamond(p, r + 2, (Color){17, 13, 11, 255});
+    diamond(p, r, ROUTE_INK);
+    DrawCircleV(p, r * .3f, INK);
+}
 
 static Vector3 map_player(void)
 {
@@ -474,12 +482,14 @@ static void route_draw(const View *v, float radius, float scale)
             b = Vector2Add(a, Vector2Scale(d, hi));
             a = Vector2Add(a, Vector2Scale(d, lo));
         }
-        DrawLineEx(a, b, fmaxf(2, 3 * scale), ROUTE_INK);
+        float width = fmaxf(2.6f, 4.2f * scale);
+        DrawLineEx(a, b, width + 2, (Color){24, 17, 9, 240});
+        DrawLineEx(a, b, width, ROUTE_INK);
     }
     if (waypoint_set) {
         Vector2 p = to_screen(v, waypoint);
         if (radius == 0 || Vector2Distance(p, v->c) < radius - 6)
-            diamond(p, fmaxf(4, 6 * scale), ROUTE_INK);
+            route_pin(p, fmaxf(5, 8 * scale));
     }
 }
 
@@ -498,7 +508,14 @@ void hud_objective(const char *t)
 static void blip(Vector2 p, int kind, float r, float S)
 {
     DrawCircleV(p, r + 1.5f * S, (Color){ 8, 10, 14, 235 });
-    if (kind == MK_TARGET) { diamond(p, r * 0.9f, mk_col[kind]); return; }
+    if (kind == MK_TARGET) { route_pin(p, r * 1.16f); return; }
+    if (kind == MK_GARAGE) {
+        DrawRectangleV((Vector2){p.x-r, p.y-r*.52f}, (Vector2){2*r, 1.45f*r}, mk_col[kind]);
+        DrawTriangle((Vector2){p.x-r, p.y-r*.52f}, (Vector2){p.x+r, p.y-r*.52f},
+                     (Vector2){p.x, p.y-r*1.13f}, mk_col[kind]);
+        DrawRectangleV((Vector2){p.x-r*.50f, p.y-r*.15f}, (Vector2){r, r}, (Color){19, 32, 42, 255});
+        return;
+    }
     DrawCircleV(p, r, mk_col[kind]);
     text(mk_glyph[kind], p.x, p.y - r * 0.55f, r * 1.1f, (Color){ 12, 14, 18, 255 }, 1);
 }
@@ -512,7 +529,7 @@ static void beacons(int w, int h, float S)
         int kind = marks[i].kind - 1;
         if (kind < 0) continue;
         float d = Vector3Distance(pp, marks[i].p);
-        if (kind >= MK_SHOP && kind != MK_STASH && d > 220) continue;
+        if (kind >= MK_SHOP && kind != MK_STASH && d > (kind == MK_GARAGE ? 110 : 220)) continue;
         if (kind == MK_STASH && d > 12) continue;
         Vector3 top = Vector3Add(marks[i].p, (Vector3){ 0, 3.2f + 0.25f * sinf(game_s * 3 + i), 0 });
         if (Vector3DotProduct(Vector3Subtract(top, cam.position), f) < 1) continue;
@@ -523,7 +540,8 @@ static void beacons(int w, int h, float S)
         diamond(s, r + 2 * S, (Color){ 8, 10, 14, 220 });
         diamond(s, r, c);
         char n[16];
-        snprintf(n, sizeof n, "%d M", (int)d);
+        if (kind == MK_GARAGE) snprintf(n, sizeof n, "Garage %d M", (int)d);
+        else snprintf(n, sizeof n, "%d M", (int)d);
         text(n, s.x, s.y + r + 6 * S, 13 * S, c, 1);
     }
 }
@@ -559,6 +577,31 @@ static void objective_line(int w, int h, float S)
     float tw = text_w(objective, sz);
     DrawRectangle((int)(w / 2 - tw / 2 - 14 * S), (int)(M - 4 * S), (int)(tw + 28 * S), (int)(sz + 14 * S), (Color){ 6, 8, 12, 150 });
     text(objective, w / 2.0f, M + 2 * S, sz, INK, 1);
+}
+
+static void garage_panel(int w, int h, float s)
+{
+    int row;
+    bool listing;
+    Color colors[2];
+    char entries[2][32];
+    int show = garage_view(&row, &listing, colors, entries);
+    if (!show) return;
+    if (show == 1) {
+        text("G  Open garage", w * .5f, h * .79f, 19*s, ACCENT, 1);
+        return;
+    }
+    float x = w*.5f - 150*s, y = h*.42f;
+    DrawRectangleRec((Rectangle){x, y, 300*s, 153*s}, (Color){11,16,24,239});
+    text(listing ? "Stored cars" : "Garage", x+16*s, y+15*s, 22*s, INK, 0);
+    for (int i = 0; i < 2; i++) {
+        float sy = y + (51+31*i)*s;
+        if (row == i) DrawRectangleRec((Rectangle){x+10*s, sy-4*s, 280*s, 27*s}, (Color){48,53,64,240});
+        text(listing ? entries[i] : i ? "Cars" : "Store", x+19*s, sy, 16*s, i == row ? ACCENT : DIM, 0);
+        if (listing && strcmp(entries[i], "Empty"))
+            DrawRectangleRec((Rectangle){x+255*s, sy, 20*s, 17*s}, colors[i]);
+    }
+    text("UP / DOWN   ENTER SELECT   G CLOSE", x+16*s, y+125*s, 11*s, DIM, 0);
 }
 
 // ---- the radar
@@ -940,6 +983,9 @@ static void map_input(int w, int h)
     map_pan.z = Clamp(map_pan.z + pan.y / scale, -range, range);
     if (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         Vector3 at = {map_pan.x - (m.x - w * .5f) / scale, 0, map_pan.z - (m.y - h * .5f) / scale};
+        if (Vector2Distance(m, (Vector2){w*.5f-(garage_pos.x-map_pan.x)*scale,
+                                        h*.5f-(garage_pos.z-map_pan.z)*scale}) < 13)
+            at = garage_pos;
         int lane = nearest_lane(at, 60);
         if (lane >= 0) {
             waypoint = road_projection(at, lanes[lane].a, lanes[lane].b);
@@ -1066,8 +1112,8 @@ static void menu_screen(int w, int h)
         static const char *const controls[][2] = {
             {"WASD", "Move / drive"}, {"Mouse", "Look / aim"}, {"LMB / RMB", "Fire / aim"},
             {"Shift / Ctrl", "Sprint / crouch"}, {"Space", "Jump / handbrake"}, {"F / Enter", "Enter / exit car"},
-            {"Q E / Wheel", "Switch weapon"}, {"R / H", "Reload / horn"}, {"V", "Camera distance"},
-            {"M / F11", "Map / fullscreen"}, {"Esc / P", "Pause"}, {"F2", "Cheats"}
+            {"Q E / Wheel", "Weapons on foot"}, {"R / V", "Reload / camera"}, {"E / H in car", "Horn / headlights"},
+            {"G / F2", "Garage / cheats"}, {"M / F11", "Map / fullscreen"}, {"Esc / P", "Pause"}
         };
         for (int i = 0; i < (int)(sizeof controls / sizeof controls[0]); i++) {
             float y = h * 0.38f + i * 20*s;
@@ -1076,10 +1122,11 @@ static void menu_screen(int w, int h)
         }
     } else if (menu_page == MENU_CREDITS) {
         text("Game by shaydex-codes", x, h * 0.43f, 14*s, INK, 0);
-        text("Cars by Comrade1280", x, h * 0.49f, 13*s, DIM, 0);
-        text("Models by Quaternius and Kazuma", x, h * 0.54f, 11*s, DIM, 0);
-        text("Audio from Kenney and OpenGameArt", x, h * 0.59f, 11*s, DIM, 0);
-        text("Built with raylib", x, h * 0.65f, 13*s, DIM, 0);
+        text("Fork development by AHCITY", x, h * 0.49f, 14*s, ACCENT, 0);
+        text("Cars by Comrade1280", x, h * 0.55f, 13*s, DIM, 0);
+        text("Models by Quaternius and Kazuma", x, h * 0.60f, 11*s, DIM, 0);
+        text("Audio from Kenney and OpenGameArt", x, h * 0.65f, 11*s, DIM, 0);
+        text("Built with raylib", x, h * 0.70f, 13*s, DIM, 0);
     }
     for (int i = 0; i < count; i++) {
         Rectangle box = menu_item(w, h, i);
@@ -1203,6 +1250,7 @@ void hud_draw(int w, int h)
             }
         }
         if (map_held && mode == MODE_PLAY) full_map(w, h, S);
+        else garage_panel(w, h, S);
         if (mode == MODE_DEAD || mode == MODE_BUSTED) end_card(w, h, S);
     }
     EndBlendMode();

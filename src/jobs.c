@@ -4,6 +4,9 @@
 #include "combat.h"
 #include "cops.h"
 #include "jobs.h"
+#include "ped.h"
+#include "save.h"
+#include <string.h>
 
 enum { SL_MISSION, SL_TARGET, SL_TARGET2, SL_SHOP, SL_RESPRAY, SL_EXPORT, SL_TAXI, SL_STASH = 15 };
 
@@ -131,7 +134,133 @@ static void respray_tick(float dt)
 // ---- car export
 
 static const int export_pay[CAR_MODELS] = { 400, 300, 330, 450, 550, 700, 420, 800, 0, 0 };
-static const char *const model_name[CAR_MODELS] = { "SEDAN", "COMPACT", "HATCH", "MINIVAN", "PICKUP", "SUV", "WAGON", "OFFROAD", "", "" };
+static const char *const model_name[CAR_MODELS] = { "SEDAN", "COMPACT", "HATCH", "MINIVAN", "PICKUP", "SUV", "WAGON", "OFFROAD", "POLICE", "TAXI" };
+
+static uint32_t garage_data[6], garage_seed;
+static const char *garage_path;
+static bool garage_ok, at_garage, garage_menu, garage_list;
+static int garage_row;
+
+void garage_init(const char *path, uint32_t seed)
+{
+    garage_path = path;
+    garage_seed = seed;
+    garage_ok = path && garage_read(path, seed, garage_data);
+    marker_set(14, garage_pos, MK_GARAGE);
+}
+
+bool garage_open(void) { return garage_menu; }
+
+int garage_view(int *row, bool *listing, Color paints[2], char entries[2][32])
+{
+    if (!at_garage || mode != MODE_PLAY) return 0;
+    if (!garage_menu) return 1;
+    *row = garage_row;
+    *listing = garage_list;
+    for (int i = 0; i < 2; i++) {
+        uint32_t *slot = garage_data + i * 3;
+        uint32_t color = slot[1];
+        paints[i] = (Color){color >> 16, color >> 8, color, 255};
+        float health;
+        memcpy(&health, slot + 2, sizeof health);
+        if (slot[0]) snprintf(entries[i], 32, "%s  %d%%", model_name[slot[0] - 1], (int)ceilf(health * .1f));
+        else snprintf(entries[i], 32, "Empty");
+    }
+    return 2;
+}
+
+static bool garage_commit(const uint32_t data[6])
+{
+    if (!garage_ok || !garage_write(garage_path, garage_seed, data)) {
+        hud_msg("Garage storage unavailable", 3);
+        return false;
+    }
+    memcpy(garage_data, data, sizeof garage_data);
+    return true;
+}
+
+static void garage_store(int ci)
+{
+    int i = !garage_data[0] ? 0 : !garage_data[3] ? 3 : -1;
+    if (i < 0) { hud_msg("Garage full", 3); return; }
+    if (ci < 0 || mission_owns_car(ci) || car_submerged(&cars[ci]) || cars[ci].health <= 0) {
+        hud_msg("Park an eligible vehicle here", 3);
+        return;
+    }
+    const Car *c = &cars[ci];
+    Vector3 safe = garage_pos;
+    bool clear = !world_push(&safe, 0.32f, 1.75f);
+    uint32_t next[6];
+    memcpy(next, garage_data, sizeof next);
+    next[i] = c->model + 1;
+    next[i+1] = (uint32_t)c->lights_mode << 24 | (uint32_t)c->paint.r << 16 |
+                (uint32_t)c->paint.g << 8 | c->paint.b;
+    memcpy(next + i + 2, &c->health, sizeof c->health);
+    if (!garage_commit(next)) return;
+    ped_exit_car(PLAYER, false);
+    car_remove(ci);
+    if (clear && !cars_push(&safe, 0.35f)) peds[PLAYER].pos = safe;
+    hud_msg("Vehicle stored", 3);
+}
+
+static void garage_take(int row, int occupied)
+{
+    int i = row * 3;
+    if (!garage_data[i]) { hud_msg("Slot is empty", 3); return; }
+    int model = (int)garage_data[i] - 1;
+    if (occupied >= 0 && mission_owns_car(occupied)) { hud_msg("Leave the mission vehicle first", 3); return; }
+    Vector3 at;
+    float yaw;
+    if (!curb_spot(garage_pos, &at, &yaw)) { hud_msg("Garage exit is blocked", 3); return; }
+    Vector3 forward = {sinf(yaw), 0, cosf(yaw)};
+    int id = -1;
+    for (int k = 0; k < 5; k++) {
+        int step = k % 2 ? (k+1)/2 : -k/2;
+        Vector3 p = Vector3Add(at, Vector3Scale(forward, step * 5));
+        if (fabsf(ground_y(p.x,p.z) - ground_y(at.x,at.z)) > 0.10f || !car_parking_clear(p, yaw, model)) continue;
+        id = car_spawn(model, p, yaw, AI_PARKED);
+        if (id >= 0) break;
+    }
+    if (id < 0) { hud_msg("Garage exit is blocked", 3); return; }
+    Car *c = &cars[id];
+    uint32_t color = garage_data[i+1];
+    c->paint = (Color){color >> 16, color >> 8, color, 255};
+    c->lights_mode = color >> 24;
+    memcpy(&c->health, garage_data + i + 2, sizeof c->health);
+    uint32_t next[6];
+    memcpy(next, garage_data, sizeof next);
+    next[i] = next[i+1] = next[i+2] = 0;
+    if (!garage_commit(next)) { car_remove(id); return; }
+    if (occupied >= 0) {
+        ped_exit_car(PLAYER, false);
+        car_remove(occupied);
+    }
+    hud_msg("Vehicle ready outside", 3);
+}
+
+bool garage_tick(const Input *in)
+{
+    int ci = -1;
+    driving(&ci);
+    Vector3 p = ci >= 0 ? cars[ci].pos : peds[PLAYER].pos;
+    at_garage = mode == MODE_PLAY && dxz(p, garage_pos) < 7.5f &&
+                (ci < 0 || Vector3LengthSqr(cars[ci].vel) < 1.0f);
+    if (!at_garage) { garage_menu = false; return false; }
+    if (in->hit & BTN_GARAGE) {
+        garage_menu = !garage_menu;
+        garage_list = false;
+        garage_row = 0;
+        return true;
+    }
+    if (!garage_menu) return false;
+    if (in->hit & (BTN_NEXT | BTN_PREV)) garage_row ^= 1;
+    if (in->hit & BTN_ENTER) {
+        if (garage_list) { garage_take(garage_row, ci); garage_menu = false; }
+        else if (garage_row == 0) { garage_store(ci); garage_menu = false; }
+        else { garage_list = true; garage_row = 0; }
+    }
+    return true;
+}
 static int want[3] = { -1, -1, -1 };
 static int sold_car = -1;
 static float near_msg_cd;
@@ -404,6 +533,7 @@ void stash_restore(uint32_t mask)
 
 void jobs_reset(void)
 {
+    garage_menu = at_garage = false;
     fare_reset();
     fare_cd = 3;
     sold_car = -1;
