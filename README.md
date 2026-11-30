@@ -6,7 +6,7 @@ A compact, early-2000s-style open-world game built in C with raylib. Explore the
 
 ## Launch
 
-Extract the Windows x64 build and run **OutOnParole.exe**. The complete build, including credits and license notices, is **1,172,872 bytes** unpacked or **831,974 bytes** as a ZIP. Required game assets are embedded. See the [build instructions](docs/build.md) for Windows, Linux, and macOS.
+Extract the Windows x64 build and run **OutOnParole.exe**. The complete build, including credits and license notices, is **1,172,872 bytes** unpacked or **832,019 bytes** as a ZIP. Required game assets are embedded. See the [build instructions](docs/build.md) for Windows, Linux, and macOS.
 
 Choose **New Game** to start at the police station. To create a checkpoint, use **Pause → Save Game**. **Continue** restores saved progress and applies any outstanding hospital or arrest recovery. Graphics and audio settings are saved separately.
 

@@ -628,11 +628,6 @@ static atomic_bool paused_audio;
 static atomic_uint audio_gaps;
 static bool live;
 
-void audio_set_paused(bool paused)
-{
-    atomic_store_explicit(&paused_audio, paused, memory_order_relaxed);
-}
-
 static void pull(float *o, unsigned frames)
 {
     static float gain, last_l, last_r, stream_gain;
@@ -661,9 +656,8 @@ static void pull(float *o, unsigned frames)
     atomic_store_explicit(&ring_r, r, memory_order_release);
 }
 
-void audio_service(void)
+static void fill_ring(void)
 {
-    if (audio_offline || !live || atomic_load_explicit(&paused_audio, memory_order_relaxed)) return;
     unsigned w = atomic_load_explicit(&ring_w, memory_order_relaxed);
     unsigned fill = w - atomic_load_explicit(&ring_r, memory_order_acquire);
     while (fill < RING_TARGET) {
@@ -674,6 +668,17 @@ void audio_service(void)
         fill += BLK;
         atomic_store_explicit(&ring_w, w, memory_order_release);
     }
+}
+
+void audio_set_paused(bool paused)
+{
+    if (!paused && live && !audio_offline) fill_ring();
+    atomic_store_explicit(&paused_audio, paused, memory_order_release);
+}
+
+void audio_service(void)
+{
+    if (!audio_offline && live && !atomic_load_explicit(&paused_audio, memory_order_relaxed)) fill_ring();
 }
 
 void audio_init(void)
