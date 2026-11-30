@@ -202,6 +202,7 @@ typedef struct {
 
 extern Ped peds[MAX_PEDS];
 extern Camera3D cam;
+extern int camera_distance_mode;
 void drone_cmd(const char *cmd, const float *v); // fixed or gliding camera for b-roll
 void debug_parse(const char *list);
 void debug_draw(void);
@@ -291,6 +292,7 @@ enum { S_PISTOL, S_SMG, S_SHOTGUN, S_EMPTY, S_RELOAD, S_PUNCH, S_HIT, S_CRASH_SM
 
 extern bool audio_offline;            // main.c sets it when recording: then only audio_render produces sound
 void audio_init(void);
+void audio_close(void);
 void sfx(int id, Vector3 p, float vol, float pitch);
 void voice(int id, Vector3 p, float vol, int ped);  // a spoken line; ped picks the voice (-1: the player's own)
 void audio_tick(float dt);                 // engines, sirens, fire, radio from game state

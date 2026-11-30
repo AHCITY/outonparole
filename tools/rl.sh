@@ -2,18 +2,23 @@
 # build a trimmed static raylib for one target: tools/rl.sh mac|win|linux
 set -e
 T=$1
+PYTHON=${PYTHON:-python3}
 OUT=build/rl-$T
 SRC=$OUT/src
+if [ ! -f raw/raylib/src/raylib.h ]; then
+    echo 'Missing raylib source. Place the raylib checkout under raw/raylib.' >&2
+    exit 1
+fi
 rm -rf $SRC
 mkdir -p $SRC
 cp -R raw/raylib/src/. $SRC
-python3 tools/glfwmap.py $T $SRC/external/glfw/src
-python3 tools/gladtrim.py $SRC build/gl.used
+"$PYTHON" tools/glfwmap.py $T $SRC/external/glfw/src
+"$PYTHON" tools/gladtrim.py $SRC build/gl.used
 # trace logging is off anyway, so glfw's ~100 error strings go too
 echo '#define _glfwInputError(...) ((void)0)' >> $SRC/external/glfw/src/internal.h
 sed -i.bak 's/^void _glfwInputError(int code, const char\* format, ...)$/#undef _glfwInputError\nvoid _glfwInputError(int code, const char* format, ...)/' $SRC/external/glfw/src/init.c
 # the game never scales an image (ImageDraw is 1:1), so stb_image_resize (450 KB of source) becomes a nearest-neighbour stub
-python3 - $SRC/rtextures.c <<'PY'
+"$PYTHON" - $SRC/rtextures.c <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
@@ -36,13 +41,15 @@ FEATURES="-DSUPPORT_FILEFORMAT_OBJ=0 -DSUPPORT_FILEFORMAT_MTL=0 -DSUPPORT_FILEFO
 
 DS=-fdata-sections
 OPT=-Os
+LTO=-flto
 case $T in
 mac)
     CC="clang -arch arm64 -mmacosx-version-min=12.0"; AR=ar; OPT=-Oz
     EXTRA=; GLFWX="-x objective-c" ;;
 win)
     DS= # mingw puts zero-init data in .data with -fdata-sections: 6 MB of exe
-    CC=x86_64-w64-mingw32-gcc; AR=x86_64-w64-mingw32-gcc-ar
+    CC=${WIN_GCC:-x86_64-w64-mingw32-gcc}; AR=${WIN_AR:-x86_64-w64-mingw32-gcc-ar}
+    LTO=${WIN_RAYLIB_LTO--flto}
     EXTRA="-DUNICODE" ;;
 linux)
     CC="clang -fno-pie"; AR=llvm-ar; OPT=-Oz # clang+lld lto gives the smallest elf
@@ -54,7 +61,7 @@ linuxtest)
 esac
 
 rm -f $OUT/*.o $OUT/fail
-COMMON="-std=gnu11 $OPT -flto -ffunction-sections $DS -fno-unwind-tables -fno-asynchronous-unwind-tables
+COMMON="-std=gnu11 $OPT $LTO -ffunction-sections $DS -fno-unwind-tables -fno-asynchronous-unwind-tables
  -DNDEBUG -fno-stack-protector -fno-strict-aliasing -w -DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33 -D_DEFAULT_SOURCE
  -I$SRC -I$SRC/external/glfw/include $FEATURES"
 

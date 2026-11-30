@@ -24,5 +24,7 @@ extern bool aim_live;           // the player is aiming a gun this tick
 extern Vector3 aim_from, aim_dir;
 extern bool map_held;           // BTN_MAP is down, for the hud
 extern float mode_since;        // game_s when the current mode began
+void gear_snapshot(uint32_t gear[W_COUNT - 1]);
+void gear_restore(const uint32_t gear[W_COUNT - 1], unsigned equipped);
 
 #endif

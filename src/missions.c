@@ -35,6 +35,8 @@ static void say(const char *const *lines, int n)
 static float dxz(Vector3 a, Vector3 b) { return hypotf(a.x - b.x, a.z - b.z); }
 
 bool mission_owns_car(int ci) { return step > 0 && ci == mcar; }
+unsigned missions_completed(void) { return (unsigned)cur; }
+void missions_restore(unsigned completed) { cur = completed <= NMISSION ? (int)completed : NMISSION; }
 
 static bool in_mcar(void)
 {

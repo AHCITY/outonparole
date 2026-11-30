@@ -12,6 +12,7 @@ static fill_fn fill;
 static short pcm[NB][FR * 2];
 static WAVEHDR hdr[NB];
 static HWAVEOUT wo;
+static HANDLE played, stopped, worker;
 
 static void mix(WAVEHDR *h)
 {
@@ -21,26 +22,59 @@ static void mix(WAVEHDR *h)
     for (int i = 0; i < FR * 2; i++) s[i] = f[i] > 1 ? 32767 : f[i] < -1 ? -32767 : (short)(f[i] * 32767);
 }
 
-static void CALLBACK done(HWAVEOUT h, UINT msg, DWORD_PTR inst, DWORD_PTR a, DWORD_PTR b)
+static DWORD WINAPI play_buffers(void *unused)
 {
-    if (msg != WOM_DONE) return;
-    mix((WAVEHDR *)a);
-    waveOutWrite(h, (WAVEHDR *)a, sizeof(WAVEHDR));
+    (void)unused;
+    HANDLE events[] = { stopped, played };
+    while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        for (int i = 0; i < NB; i++) {
+            if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
+            mix(&hdr[i]);
+            if (waveOutWrite(wo, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) return 1;
+        }
+    }
+    return 0;
+}
+
+void out_close(void)
+{
+    if (worker) {
+        SetEvent(stopped);
+        WaitForSingleObject(worker, INFINITE);
+        CloseHandle(worker);
+    }
+    if (wo) {
+        waveOutReset(wo);
+        for (int i = 0; i < NB; i++)
+            if (hdr[i].dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(wo, &hdr[i], sizeof hdr[i]);
+        waveOutClose(wo);
+    }
+    if (played) CloseHandle(played);
+    if (stopped) CloseHandle(stopped);
+    played = stopped = worker = NULL;
+    wo = NULL;
 }
 
 int out_open(fill_fn f)
 {
     WAVEFORMATEX wf = { WAVE_FORMAT_PCM, 2, 44100, 44100 * 4, 4, 16, 0 };
     fill = f;
-    if (waveOutOpen(&wo, WAVE_MAPPER, &wf, (DWORD_PTR)done, 0, CALLBACK_FUNCTION)) return 0;
+    played = CreateEventW(NULL, FALSE, FALSE, NULL);
+    stopped = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!played || !stopped) goto fail;
+    // The driver signals completion. A normal thread resubmits buffers outside its callback.
+    if (waveOutOpen(&wo, WAVE_MAPPER, &wf, (DWORD_PTR)played, 0, CALLBACK_EVENT)) goto fail;
     for (int i = 0; i < NB; i++) {
-        hdr[i].lpData = (char *)pcm[i];
-        hdr[i].dwBufferLength = sizeof pcm[i];
-        waveOutPrepareHeader(wo, &hdr[i], sizeof hdr[i]);
+        hdr[i] = (WAVEHDR){ .lpData = (char *)pcm[i], .dwBufferLength = sizeof pcm[i] };
+        if (waveOutPrepareHeader(wo, &hdr[i], sizeof hdr[i])) goto fail;
         mix(&hdr[i]);
-        waveOutWrite(wo, &hdr[i], sizeof hdr[i]);
+        if (waveOutWrite(wo, &hdr[i], sizeof hdr[i])) goto fail;
     }
-    return 1;
+    worker = CreateThread(NULL, 0, play_buffers, NULL, 0, NULL);
+    if (worker) return 1;
+fail:
+    out_close();
+    return 0;
 }
 #elif defined(__APPLE__)
 #include <AudioToolbox/AudioToolbox.h>

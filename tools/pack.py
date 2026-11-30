@@ -1,5 +1,6 @@
 # packs the blender intermediates into build/assets.c. run through `make`, or `make assets` to redo the blender step
-import lzma, os, subprocess, struct, sys
+import argparse, hashlib, lzma, os, shutil, subprocess, struct, sys
+from pathlib import Path
 import numpy as np
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -7,7 +8,8 @@ sys.path.insert(0, here)
 import meshenc, carlook, gltfio
 
 BUILD = os.path.join(here, '..', 'build')
-BLENDER = '/Applications/Blender.app/Contents/MacOS/Blender'
+RAW = os.path.join(here, '..', 'raw')
+CAR_MODELS = os.path.abspath(os.path.expanduser(os.environ.get('CAR_MODELS', os.path.join(RAW, 'cars'))))
 CARS = ['sedan', 'compact', 'hatchback', 'minivan', 'pickup', 'suv', 'wagon', 'offroad']
 MASS = dict(sedan=1500, compact=1200, hatchback=1250, minivan=1900, pickup=2000, suv=2000, wagon=1600, offroad=2100,
             cop=1700, taxi=1600)
@@ -18,7 +20,27 @@ def ensure(npz, script, force):
     path = os.path.join(BUILD, npz)
     stale = os.path.exists(path) and os.path.getmtime(path) < os.path.getmtime(os.path.join(here, script))
     if force or stale or not os.path.exists(path):
-        subprocess.run([BLENDER, '-b', '--python', os.path.join(here, script)], check=True, stdout=subprocess.DEVNULL)
+        if script == 'prep_cars.py':
+            missing = [f'car_{name}.glb' for name in CARS
+                       if not os.path.isfile(os.path.join(CAR_MODELS, f'car_{name}.glb'))]
+            if missing:
+                sys.exit(f"Missing original car models in {CAR_MODELS}: {', '.join(missing)}. "
+                         "Set CAR_MODELS to the directory containing the prepared GLBs.")
+        blender = os.environ.get('BLENDER') or shutil.which('blender')
+        mac_blender = '/Applications/Blender.app/Contents/MacOS/Blender'
+        if not blender and os.path.isfile(mac_blender):
+            blender = mac_blender
+        if not blender:
+            sys.exit("Blender is required to prepare models. Add blender to PATH or set BLENDER to its executable.")
+        try:
+            subprocess.run([blender, '-b', '--python-exit-code', '1', '--python',
+                            os.path.join(here, script)], check=True)
+        except FileNotFoundError:
+            sys.exit(f"Blender executable not found: {blender}")
+        except subprocess.CalledProcessError as error:
+            sys.exit(f"Blender failed while running {script} (exit {error.returncode}).")
+        if not os.path.isfile(path):
+            sys.exit(f"Blender did not create {path}.")
     return np.load(path)
 
 
@@ -141,7 +163,7 @@ def guns_section():
 
 def heli_section():
     # one glb: body + rotor, 3 blades on a mast. origin = rotor hub, y up, nose +z, metres
-    g = gltfio.Gltf(os.path.join(here, '..', 'raw', 'heli', 'heli.glb'))
+    g = gltfio.Gltf(os.path.join(RAW, 'heli', 'heli.glb'))
     rot = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]])
     hub_y, scale = 1.39, 2.2
     dark, blue, white, glass = (0.09, 0.09, 0.10), (0.08, 0.16, 0.55), (0.93, 0.94, 0.96), (0.05, 0.08, 0.12)
@@ -224,5 +246,25 @@ def main():
     open(os.path.join(BUILD, 'assets.c'), 'w').write(c_array(blob))
 
 
-FORCE = '--force' in sys.argv
-main()
+def import_web_pack(wasm):
+    # The public browser build contains the same five-section format read by src/pack.c.
+    data = wasm.read_bytes()
+    if hashlib.sha256(data).hexdigest() != 'cfca2044b58ad407ba9753684e9a5bdea3de090aed38953cdf617c6674a76f10':
+        sys.exit("The WebAssembly file does not match the verified browser build.")
+    blob = data[454220:683069]
+    print(f'Imported {len(blob)} packed model bytes from {wasm}.')
+    os.makedirs(BUILD, exist_ok=True)
+    Path(BUILD, 'assets.c').write_text(c_array(blob), encoding='ascii', newline='\n')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--force', action='store_true', help='regenerate model intermediates with Blender')
+    mode.add_argument('--from-web-wasm', type=Path, help='import the pack from the verified browser binary')
+    args = parser.parse_args()
+    FORCE = args.force
+    if args.from_web_wasm:
+        import_web_pack(args.from_web_wasm)
+    else:
+        main()

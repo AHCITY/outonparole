@@ -242,8 +242,8 @@ static const char *FS_COMMON = GLSL(
     vec3 apply_fog(vec3 c, vec3 p) {
         vec3 v = p - uCam;
         float d = length(v);
-        float f = 1.0 - exp(-d * uFogDen * exp(-max(p.y, 0.0) * 0.0045));
-        vec3 fc = uFog + uSunGlow * 0.5 * pow(max(dot(v / d, uSunDir), 0.0), 8.0);
+        float f = 1.0 - exp(-max(d - 20.0, 0.0) * uFogDen * exp(-max(p.y, 0.0) * 0.0045));
+        vec3 fc = uFog + uSunGlow * 0.5 * pow(max(dot(v / max(d, 0.001), uSunDir), 0.0), 8.0);
         return mix(c, fc, f);
     });
 
@@ -295,15 +295,16 @@ static const char *FS_WORLD = GLSL(
 
         if ((fl & 1) != 0) {
             vec2 cell = floor(vUV * uCells[ly]);
-            float h = hash12(cell + vec2(vSeed * 1.37, vSeed * 0.71));
+            float seed = floor(vSeed + 0.5);
+            float h = hash12(cell + vec2(seed * 1.37, seed * 0.71));
             float glass = t.a;
             float fr = pow(1.0 - max(dot(N, V), 0.0), 4.0);
             vec3 r = sky_grad(reflect(-V, N));
             alb *= 1.0 + glass * (h - 0.5) * 0.5;
             emis += r * glass * (0.06 + 0.4 * fr) * (1.0 - uNight * 0.8);
-            float on = step(h, 0.4 * uNight);
+            float on = smoothstep(h, h + 0.06, 0.4 * uNight);
             vec3 wc = h2c(fract(h * 9.7));
-            float lvl = 0.12 + 0.38 * fract(h * 13.1);
+            float lvl = 0.10 + 0.30 * fract(h * 13.1);
             emis += on * glass * wc * lvl;
             alb *= 1.0 - on * glass * 0.7;
         }
@@ -874,7 +875,7 @@ static void scene_colors(float e)
     S.sky = mixv(nightAmb, skyAmb, day);
     S.gnd = mixv((Vector3){ 0.012f, 0.016f, 0.03f }, Vector3Add(Vector3Scale(S.hor, 0.3f), (Vector3){ 0.14f, 0.12f, 0.1f }), day);
     S.fog = mixv(S.hor, Vector3Scale(S.hor, 0.9f), 0.5f);
-    S.fogden = Lerp(0.00048f, 0.0009f, 1 - day);
+    S.fogden = Lerp(0.00056f, 0.00102f, 1 - day);
     S.night = 1 - smooth(-0.14f, 0.1f, e);
     S.expo = 0.66f + 1.45f * powf(1 - smooth(-0.1f, 0.35f, e), 1.3f);
     S.bloom = Lerp(0.14f, 0.006f, S.night);

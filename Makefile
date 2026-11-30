@@ -1,4 +1,6 @@
 CC      := clang
+PYTHON  ?= python3
+HOST_OS := $(shell uname -s)
 CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter \
            -mmacosx-version-min=26.0 -I/opt/homebrew/include -Iraw/raylib/src
 LDLIBS  := /opt/homebrew/lib/libraylib.a -framework OpenGL -framework Cocoa -framework IOKit \
@@ -12,11 +14,11 @@ GEN := build/assets.c build/sfx.c
 outonparole: $(SRC) $(HEADERS) $(GEN)
 	$(CC) $(CFLAGS) $(SRC) $(GEN) -o $@ $(LDLIBS)
 
-build/assets.c: tools/pack.py $(wildcard assets/*)
-	python3 tools/pack.py
+build/assets.c: tools/pack.py tools/meshenc.py tools/carlook.py tools/gltfio.py tools/bl.py $(wildcard tools/prep_*.py)
+	"$(PYTHON)" tools/pack.py
 
-build/sfx.c: tools/pack_sfx.py $(wildcard assets/sfx/*)
-	python3 tools/pack_sfx.py
+build/sfx.c: tools/pack_sfx.py src/game.h $(wildcard assets/sfx/*.ogg)
+	"$(PYTHON)" tools/pack_sfx.py
 
 size: outonparole
 	@strip -o build/stripped outonparole && ls -l build/stripped | awk '{print $$5, "bytes stripped"}'
@@ -30,7 +32,7 @@ viewer: tools/viewer.c src/pack.c src/game.h build/assets.c
 	./build/viewer
 
 assets:
-	python3 tools/pack.py --force
+	"$(PYTHON)" tools/pack.py --force
 
 .PHONY: size clean viewer assets
 
@@ -42,15 +44,15 @@ REL_SRC := $(filter-out src/render.c src/fx.c,$(SRC)) build/rel/render.c build/r
 
 build/rel/shaders.c: tools/shaders.py src/render.c src/fx.c
 	@mkdir -p build/rel
-	python3 tools/shaders.py build/rel src/render.c src/fx.c
+	"$(PYTHON)" tools/shaders.py build/rel src/render.c src/fx.c
 
 # every gl* name the game source mentions; the glad trim in rl.sh keeps exactly those (plus raylib's own)
 build/gl.used: $(SRC)
 	@mkdir -p build
 	@grep -ohE '\b(GLAD_)?gl[A-Z][A-Za-z0-9_]*' $(SRC) | sort -u > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-build/rl-%/libraylib.a: tools/rl.sh tools/glfwmap.py tools/gladtrim.py build/gl.used
-	tools/rl.sh $*
+build/rl-%/libraylib.a: tools/rl.sh tools/glfwmap.py tools/gladtrim.py build/gl.used $(wildcard raw/raylib/src/raylib.h)
+	PYTHON="$(PYTHON)" sh tools/rl.sh $*
 
 dist/OutOnParole-mac: OPT := -Oz
 dist/OutOnParole-mac: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-mac/libraylib.a
@@ -61,8 +63,16 @@ dist/OutOnParole-mac: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-mac/
 	strip -x $@
 	codesign -s - -f $@
 
-# windows: each file through apple clang -Oz (mingw headers), linked by mingw gcc
-WINCC = clang --target=x86_64-w64-mingw32 -isystem /opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/include
+# Keep the original Homebrew cross-compiler on macOS. MinGW also compiles the sources directly.
+WIN_GCC ?= x86_64-w64-mingw32-gcc
+WIN_AR ?= x86_64-w64-mingw32-gcc-ar
+WIN_RAYLIB_LTO ?= -flto
+ifeq ($(HOST_OS),Darwin)
+WINCC ?= clang --target=x86_64-w64-mingw32 -isystem /opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32/include
+else
+WINCC ?= $(WIN_GCC)
+endif
+export WIN_GCC WIN_AR WIN_RAYLIB_LTO
 WINFLAGS := -std=gnu11 -Oz -ffunction-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-stack-protector -DRELEASE -w -Isrc -Iraw/raylib/src
 WINOBJ := $(addprefix build/win/,$(notdir $(REL_SRC:.c=.o)))
 
@@ -78,10 +88,10 @@ build/win/%.o: build/%.c
 	@mkdir -p build/win
 	$(WINCC) $(WINFLAGS) -c $< -o $@
 
-dist/OutOnParole.exe: $(WINOBJ) build/rl-win/libraylib.a
+dist/OutOnParole.exe: $(WINOBJ) build/rl-win/libraylib.a Makefile
 	@mkdir -p dist
-	x86_64-w64-mingw32-gcc $(WINOBJ) build/rl-win/libraylib.a -o $@ \
-	    -static -mwindows -Wl,--gc-sections -s -lopengl32 -lgdi32 -lwinmm -lshell32
+	$(WIN_GCC) $(WINOBJ) build/rl-win/libraylib.a -o $@ \
+	    -static -mwindows -Wl,--gc-sections,--no-insert-timestamp -s -lopengl32 -lgdi32 -lwinmm -lshell32
 
 dist/OutOnParole-linux: OPT := -Oz
 dist/OutOnParole-linux: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-linux/libraylib.a
@@ -91,15 +101,24 @@ dist/OutOnParole-linux: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-li
 
 mac: dist/OutOnParole-mac
 win: dist/OutOnParole.exe
+linux-native: dist/OutOnParole-linux
 
 # the linux build runs inside an x86_64 ubuntu container (colima); raylib's linux objects are built there too
 linux: $(SRC) $(HEADERS) $(GEN)
 	@docker image inspect oop-linux >/dev/null 2>&1 || docker build --platform linux/amd64 -t oop-linux -f tools/linux.Dockerfile tools
-	docker run --rm --platform linux/amd64 -v $(CURDIR):/w -w /w oop-linux make dist/OutOnParole-linux
+	docker run --rm --platform linux/amd64 -v "$(CURDIR):/w" -w /w oop-linux make dist/OutOnParole-linux
+
+SIZE_LIMIT ?= 1500000
+SIZE_EXE ?= dist/OutOnParole.exe
+# Pass any files that must accompany this executable, including license notices.
+SIZE_FILES ?=
+check-size:
+	"$(PYTHON)" tools/check_size.py --limit "$(SIZE_LIMIT)" "$(SIZE_EXE)" $(SIZE_FILES)
 
 dist: mac win linux
-	@wc -c dist/OutOnParole-mac dist/OutOnParole.exe dist/OutOnParole-linux | awk \
-	    '$$2 ~ /^dist\// { print $$1 " bytes  " $$2 ($$1 >= 1000000 ? " (size limit reached)" : ""); n++; if ($$1 >= 1000000) over=1 } END { exit n != 3 || over }'
+	@for exe in dist/OutOnParole-mac dist/OutOnParole.exe dist/OutOnParole-linux; do \
+	    "$(PYTHON)" tools/check_size.py --limit "$(SIZE_LIMIT)" "$$exe" || exit $$?; \
+	done
 
 # a native arm64 linux box with a virtual display, for testing while the mac's screen is locked
 build/oop-test: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-linuxtest/libraylib.a
@@ -107,6 +126,6 @@ build/oop-test: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-linuxtest/
 
 testbox: $(SRC) $(HEADERS) $(GEN)
 	@docker image inspect oop-test >/dev/null 2>&1 || docker build -t oop-test -f tools/test.Dockerfile tools
-	docker run --rm -v $(CURDIR):/w -w /w oop-test make build/oop-test
+	docker run --rm -v "$(CURDIR):/w" -w /w oop-test make build/oop-test
 
-.PHONY: mac win linux dist testbox
+.PHONY: mac win linux linux-native dist testbox check-size

@@ -668,7 +668,9 @@ static void graph_move(int i, float dt, float speed, bool flee)
         if (n < 0) { if (i > 0) ped_remove(i); return; }
         p->next_node = n; p->node = -1;
         v->wait = false;
+        v->blocked_s = 0;
     }
+    if (flee) v->wait = false;
     if (v->wait) {
         if (walk_light_ok(walk[p->node].light)) v->wait = false;
         else {
@@ -688,7 +690,8 @@ static void graph_move(int i, float dt, float speed, bool flee)
         int here = p->next_node, nxt = pick_node(here, p->node, flee, v->src);
         p->node = here;
         p->next_node = nxt;
-        if (!flee) {
+        v->blocked_s = 0;
+        if (!flee && nxt >= 0) {
             if (crossing(here, nxt) && !walk_light_ok(walk[here].light)) v->wait = true;
             else if (rnd() % 100 < 5 && p->state == PS_WALK) {
                 p->state = PS_IDLE;
@@ -706,9 +709,14 @@ static void graph_move(int i, float dt, float speed, bool flee)
     p->pos.z += hv.z * dt;
     if (Vector3Length(hv) > 0.2f) p->yaw = turn_to(p->yaw, atan2f(hv.x, hv.z), flee ? 12 : 7, dt);
     foot_clamp(p, dt);
-    // wedged against something: hop to the next node
-    if (v->speed < 0.2f * speed) { v->state_s += dt; if (v->state_s > 3) { p->pos.x = np.x; p->pos.z = np.z; v->state_s = 0; } }
-    else if (!flee) v->state_s = 0;
+    // Backtrack on a blocked segment without moving through its obstacle.
+    v->blocked_s = v->speed < 0.2f * speed ? v->blocked_s + dt : 0;
+    if (v->blocked_s > 2.5f) {
+        p->next_node = p->node;
+        p->node = -1;
+        p->vel = (Vector3){0};
+        v->blocked_s = 0;
+    }
 }
 
 static void after_getup(int i)
@@ -750,7 +758,7 @@ static void idle_civ(int i, float dt)
     if (v->idle_kind == 1 && p->target >= 0 && peds[p->target].used && peds[p->target].state == PS_IDLE) {
         Vector3 d = Vector3Subtract(peds[p->target].pos, p->pos);
         p->yaw = turn_to(p->yaw, atan2f(d.x, d.z), 6, dt);
-        anim_to(i, A_TALK, frand(0, 1));
+        if (p->anim != A_TALK) anim_to(i, A_TALK, frand(0, 1));
     } else {
         if (v->idle_kind == 1) v->idle_kind = 0;
         anim_to(i, A_IDLE, 0);

@@ -9,5 +9,9 @@ Vector3 export_pos(void);
 Vector3 walt_pos(void);
 bool curb_spot(Vector3 near, Vector3 *spot, float *yaw);   // a parking spot on the kerb of the nearest street
 bool mission_owns_car(int ci);                              // missions.c: the export yard leaves these alone
+unsigned missions_completed(void);
+void missions_restore(unsigned completed);
+uint32_t stash_mask(void);
+void stash_restore(uint32_t mask);
 
 #endif

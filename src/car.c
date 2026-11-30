@@ -37,6 +37,7 @@ static const float gear_frac[5] = { 0.22f, 0.40f, 0.58f, 0.78f, 1.02f };
 // per-car state that doesn't need to be in the shared struct
 typedef struct {
     float steer_s;               // eased steering input, +1 is right
+    float wheel_steer;
     float spin_w[4];
     float prev_c[4];
     float slip[4];
@@ -403,13 +404,14 @@ static void step_car(int ci, float dt)
     float thr = clampf(c->throttle, 0, 1), brk = clampf(c->brake, 0, 1);
     if (x->water || c->ai == AI_WRECK) thr = brk = 0;
     float power = c->health < 150 ? 0.5f : c->health < 400 ? 0.8f : 1;
+    float shift_speed = player ? 0.25f : 0.6f;
     bool reverse = false;
-    if (brk > 0.05f && thr < 0.05f && vlong_body < 0.6f && !c->handbrake && !x->no_rev) reverse = true;
+    if (brk > 0.05f && thr < 0.05f && vlong_body < shift_speed && !c->handbrake && !x->no_rev) reverse = true;
     float steer_in = clampf(c->steer, -1, 1);
     if (player) {
         steer_in *= 0.5f + 0.5f * fabsf(steer_in);
         float fast = clampf((speed - 5) / 25, 0, 1);
-        float rate = steer_in == 0 ? 12 - 3 * fast : 17 - 8 * fast;
+        float rate = steer_in == 0 ? 14 - 5 * fast : 20 - 11 * fast;
         x->steer_s += (steer_in - x->steer_s) * fminf(rate * dt, 1);
     } else {
         bool turning_in = fabsf(steer_in) > fabsf(x->steer_s) || steer_in * x->steer_s < 0;
@@ -425,6 +427,7 @@ static void step_car(int ci, float dt)
         delta += clampf(beta * (player ? 0.45f + 0.1f * slide : 0.55f), -0.22f, 0.22f);
         delta = clampf(delta, -0.6f, 0.6f);
     }
+    x->wheel_steer = delta;
 
     // engine force along the car
     float fdrive = 0;
@@ -432,17 +435,18 @@ static void step_car(int ci, float dt)
     bool braking_now = false;
     float vm = tn->vmax * 1.05f;
     if (reverse) fdrive = -0.38f * tn->accel * mass * brk * clampf(1 - vabs * vabs / 110, 0, 1);
-    else if (thr > 0.05f && vlong_body > -0.6f && x->shift_s <= 0.1f) {
+    else if (thr > 0.05f && vlong_body > -shift_speed && (player || x->shift_s <= 0.1f)) {
         float f = tn->accel * mass * thr * clampf(1 - vlong_body * vlong_body / (vm * vm), 0, 1);
         float boost = 1 + 0.35f * (1 - x->gear / 4.0f);
         fdrive = f * boost * power;
-    } else if (thr > 0.05f && vlong_body <= -0.6f) braking_now = true;
+        if (player && x->shift_s > 0) fdrive *= fmaxf(0.3f, 1 - x->shift_s * 5);
+    } else if (thr > 0.05f && vlong_body <= -shift_speed) braking_now = true;
     if (player && !c->handbrake && fdrive > 0) {
         float corner = fabsf(x->steer_s) * clampf((speed - 4) / 8, 0, 1);
         fdrive *= 1 - 0.34f * corner - 0.18f * slide;
     }
-    if (brk > 0.05f && vlong_body >= 0.6f) braking_now = true;
-    if (brk > 0.05f && vlong_body <= -0.6f && !reverse) braking_now = true;   // rolling back with nobody reversing
+    if (brk > 0.05f && vlong_body >= shift_speed) braking_now = true;
+    if (brk > 0.05f && vlong_body <= -shift_speed && !reverse) braking_now = true;   // rolling back with nobody reversing
     float bforce = braking_now ? (vlong_body < 0 ? fmaxf(thr, reverse ? 0 : brk) : brk) * 10.0f * mass : 0;
     if (c->handbrake && !braking_now) bforce = 0;
 
@@ -541,7 +545,7 @@ static void step_car(int ci, float dt)
             x->slip[w] = sqrtf(xs * xs + (sat_l ? 1.4f * 1.4f : 0));
             if (!sat_l && x->slip[w] < 0.02f) x->slip[w] = 0;
             float roll = vl / m->wheel_r;
-            x->spin_w[w] = (sat_l && fdrive != 0 && !front) ? (vl + 7) / m->wheel_r : (sat_l && bforce > 0 ? 0 : roll);
+            x->spin_w[w] = (sat_l && fdrive != 0 && !front) ? (vl + copysignf(7, fdrive)) / m->wheel_r : (sat_l && bforce > 0 ? 0 : roll);
         }
         apply(&force, &torque, f2, rlow);
         // a sliding tyre that meets a kerb digs in and can flip the car
@@ -1149,19 +1153,24 @@ static bool ai_lane_drive(int ci, float dt, int mode, Vector3 goal, float v_goal
     } else if (lead >= 0 && lead_gap < 4.5f) {
         ob[no++] = (Obst){ fmaxf(lead_gap, 0.05f), lead_v, 1.0f };   // only brake when swerving won't save us
     }
-    // people on the road
+    // Look along the route so pedestrians between the old point probes count too.
     if (!reckless) {
-        static const float probe[3] = { 5, 9, 15 };
-        for (int i = 0; i < 3; i++) {
-            float dd = probe[i] * (1 + v / 14);
-            Vector3 pt = seg_point(segs, ns, dd);
-            int pi = ped_at(pt, 1.5f, c->driver);
-            if (pi >= 0 && peds[pi].state != PS_IN_CAR && peds[pi].state != PS_DEAD) {
-                ob[no++] = (Obst){ fmaxf(dd - hl - 1, 0.05f), 0, 1.5f };
-                ped_stop = true;
-                if (dd < 12 && x->honk_cd <= 0) { x->honk_s = 0.35f; x->honk_cd = 4; }
-                break;
-            }
+        float range = Clamp(5 + v + v*v / 12, 9, 36);
+        float closest = range;
+        for (int i = 0; i < MAX_PEDS; i++) {
+            const Ped *p = &peds[i];
+            if (!p->used || p->state == PS_IN_CAR || p->state == PS_DEAD) continue;
+            Vector3 pt = Vector3Add(p->pos, Vector3Scale(p->vel, 0.2f));
+            if (fabsf(pt.x - c->pos.x) > range || fabsf(pt.z - c->pos.z) > range ||
+                fabsf(pt.y - c->pos.y) > 1.8f) continue;
+            float lat = 0;
+            float dd = seg_gap_to(segs, ns, pt, hw + 0.6f, 0, &lat);
+            if (dd >= -hl && dd < closest) closest = dd;
+        }
+        if (closest < range) {
+            ob[no++] = (Obst){ fmaxf(closest - hl - 0.5f, 0.05f), 0, 1.5f };
+            ped_stop = true;
+            if (closest < 12 && x->honk_cd <= 0) { x->honk_s = 0.35f; x->honk_cd = 4; }
         }
     }
 
@@ -1779,7 +1788,7 @@ void cars_draw(int pass)
         for (int w = 0; w < 4; w++) {
             bool left = m->wheel_pos[w].x > 0;
             float steer = 0;
-            if (w < 2) steer = -ex[i].steer_s * lock_of(c, fabsf(car_speed(c)));
+            if (w < 2) steer = ex[i].wheel_steer;
             Matrix spin = MatrixRotateX(left ? c->wheel_spin[w] : -c->wheel_spin[w]);
             Matrix yaw = MatrixRotateY(steer + (left ? 0 : PI));
             Matrix t = MatrixTranslate(m->wheel_pos[w].x, m->wheel_r + c->wheel_comp[w], m->wheel_pos[w].z);

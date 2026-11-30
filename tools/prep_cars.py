@@ -7,7 +7,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
 import bl
 
-SRC = os.path.expanduser('~/Documents/fsdsim/assets/models')
+SRC = os.path.abspath(os.path.expanduser(os.environ.get('CAR_MODELS', os.path.join(here, '..', 'raw', 'cars'))))
 OUT = os.path.join(here, '..', 'build', 'cars.npz')
 NAMES = ['sedan', 'compact', 'hatchback', 'minivan', 'pickup', 'suv', 'wagon', 'offroad']
 SCALE = 1.06

@@ -832,6 +832,29 @@ void weapon_stow(void)
     punch_t = -1;
 }
 
+void gear_snapshot(uint32_t gear[W_COUNT - 1])
+{
+    Ped *p = &peds[PLAYER];
+    for (int w = W_PISTOL; w < W_COUNT; w++) {
+        int mag = w == p->weapon ? p->clip_ammo : stored_clip[w];
+        unsigned ammo = (unsigned)Clamp(p->ammo[w], 0, 65535);
+        gear[w - 1] = (uint32_t)owned[w] << 24 | ((unsigned)mag & 255u) << 16 | ammo;
+    }
+}
+
+void gear_restore(const uint32_t gear[W_COUNT - 1], unsigned equipped)
+{
+    Ped *p = &peds[PLAYER];
+    for (int w = W_PISTOL; w < W_COUNT; w++) {
+        uint32_t value = gear[w - 1];
+        owned[w] = (value >> 24) & 1u;
+        p->ammo[w] = owned[w] ? value & 65535u : 0;
+        stored_clip[w] = owned[w] ? (int)Clamp((value >> 16) & 255u, 0, weapons[w].clip) : 0;
+    }
+    p->weapon = wanted_weapon = equipped < W_COUNT && owned[equipped] ? (int)equipped : W_FIST;
+    p->clip_ammo = stored_clip[p->weapon];
+}
+
 static void cycle_weapon(int dir)
 {
     Ped *p = &peds[PLAYER];

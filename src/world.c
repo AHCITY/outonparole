@@ -532,9 +532,9 @@ static float wear(float u, float v, int s)
 
 static void p_dash(float u, float v, int ix, int iy, float *c)
 {
-    bool on = v < 0.3333f && u > 0.1f && u < 0.9f;
+    bool on = v < 0.38f && u > 0.1f && u < 0.9f;
     c[3] = on ? 0.97f * wear(u, v, 1) + 0.03f : 0;
-    c[3] = c[3] > 0.45f ? 1 : 0;
+    c[3] = c[3] > 0.36f ? 1 : 0;
     RGB(0.93f, 0.93f, 0.9f);
 }
 

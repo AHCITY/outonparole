@@ -18,7 +18,7 @@ typedef struct {
     bool grounded, crouch;
     float vy, air_s, land_s, drown_s, hit_cd;
     float flinch_s;               // starts at 0.60, last 0.35 allows free movement
-    float walk_speed, side_off;
+    float walk_speed, side_off, blocked_s;
     int idle_kind;                // 0 stand, 1 talk, 2 phone
     bool wait;                    // standing at a red crosswalk
     Vector3 src;                  // what we are running from

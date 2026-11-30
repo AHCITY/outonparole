@@ -26,7 +26,7 @@ def stream(group, sr, q, cut=()):
             pcm += raw + bytes(GAP * 2)
     starts.append(len(pcm) // 2)
     ogg = subprocess.run(["ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(sr), "-ac", "1", "-i", "-",
-                          "-c:a", "libvorbis", "-q:a", q, *cut, "-f", "ogg", "-"],
+                          "-c:a", "libvorbis", "-q:a", q, *cut, "-fflags", "+bitexact", "-f", "ogg", "-"],
                          input=pcm, capture_output=True, check=True).stdout
     return ogg, offsets, starts, len(pcm) // 2
 

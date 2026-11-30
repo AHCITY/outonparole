@@ -414,7 +414,7 @@ static Matrix seat_xf(const Ped *p, const Priv *v)
     return xf;
 }
 
-// ---- building the pose every tick
+// ---- updating the placement and pose
 
 void ped_build(int i)
 {
@@ -429,7 +429,6 @@ void ped_build(int i)
         if (v->getup >= 0) getup_pose(i, rot, &hips); else rag_pose(i, rot, &hips);
         xf = MatrixIdentity();
     } else {
-        stand_pose(i, rot, &hips);
         if (p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used) {
             xf = seat_xf(p, v);
         } else {
@@ -437,6 +436,16 @@ void ped_build(int i)
             xf = MatrixMultiply(MatrixMultiply(MatrixScale(s, s, s), MatrixRotateY(p->yaw)),
                                 MatrixTranslate(p->pos.x, p->pos.y, p->pos.z));
         }
+        v->xf = xf;
+        // Keep transforms and animation clocks at 60 Hz. Distant civilian
+        // locomotion outside the shadow range can reuse its bone pose.
+        if (i != PLAYER && p->kind == PED_CIV && p->weapon == W_FIST && v->ready &&
+            p->blend >= 1 && v->shot < 0 && (p->state == PS_WALK || p->state == PS_IDLE) &&
+            (ticks + i) % 3 != 0) {
+            float dx = p->pos.x - cam.position.x, dz = p->pos.z - cam.position.z;
+            if (dx*dx + dz*dz > 55*55) return;
+        }
+        stand_pose(i, rot, &hips);
     }
     pose_matrices(rot, hips, v->bones);
     v->xf = xf;

@@ -8,11 +8,11 @@ float cam_yaw, cam_pitch = -0.12f;
 static const float foot_dist[3] = { 2.6f, 3.6f, 5.2f };
 static const float car_scale[3] = { 0.8f, 1.0f, 1.4f };
 
-static int dist_mode = 1;
+int camera_distance_mode = 1;
 static float look_idle_s;
 static float aim_k, car_k, clip_d = 4;
 static Vector3 pivot_s;
-static float car_yaw_s, car_off, car_poff;
+static float car_yaw_s, car_off, car_poff, car_clip_d;
 static bool was_car, back_view, started;
 
 static float angle_diff(float from, float to)
@@ -31,7 +31,7 @@ static Vector3 look_dir(float yaw, float pitch)
 static float clear_dist(Vector3 from, Vector3 dir, float want)
 {
     Hit h;
-    if (world_ray(from, dir, want + 0.3f, &h)) return fmaxf(0.4f, h.t - 0.3f);
+    if (world_ray(from, dir, want + 0.3f, &h)) return Clamp(h.t - 0.3f, 0, want);
     return want;
 }
 
@@ -48,7 +48,7 @@ static void foot_cam(const Input *in, float dt, Vector3 *pos, Vector3 *tgt, floa
     pivot_s.y += (head.y - pivot_s.y) * ky;
 
     aim_k += ((p->aiming ? 1 : 0) - aim_k) * (1 - expf(-9 * dt));
-    float dist = Lerp(foot_dist[dist_mode], 1.9f, aim_k);
+    float dist = Lerp(foot_dist[camera_distance_mode], 1.9f, aim_k);
     float shoulder = Lerp(0.35f, 0.7f, aim_k);
     Vector3 dir = look_dir(cam_yaw, cam_pitch), right = { -cosf(cam_yaw), 0, sinf(cam_yaw) };
     Vector3 want = Vector3Add(Vector3Add(pivot_s, Vector3Scale(right, shoulder)), Vector3Scale(dir, -dist));
@@ -86,7 +86,7 @@ static void car_cam(const Input *in, float dt, Vector3 *pos, Vector3 *tgt, float
     car_yaw_s += angle_diff(car_yaw_s, want) * (1 - expf(-(back_view ? 2.4f : 3.4f) * dt));
 
     if (in->lx != 0 || in->ly != 0) {
-        car_off -= in->lx;
+        car_off = angle_diff(0, car_off - in->lx);
         car_poff = Clamp(car_poff - in->ly, -0.6f, 0.9f);
     } else if (look_idle_s > 1.5f) {
         float k = expf(-3 * dt);
@@ -98,11 +98,13 @@ static void car_cam(const Input *in, float dt, Vector3 *pos, Vector3 *tgt, float
     float pitch = -0.2f - fminf(fabsf(spd) * 0.002f, 0.06f) + car_poff;
     cam_pitch = pitch;
 
-    float dist = (m->size.z * 0.5f + 3.2f) * car_scale[dist_mode] + fminf(fabsf(spd) * 0.04f, 1.8f);
+    float dist = (m->size.z * 0.5f + 3.2f) * car_scale[camera_distance_mode] + fminf(fabsf(spd) * 0.04f, 1.8f);
     Vector3 centre = Vector3Add(c->pos, (Vector3){ 0, m->size.y * 0.5f + 0.15f, 0 });
     Vector3 dir = look_dir(yaw, pitch);
     float cd = clear_dist(centre, Vector3Scale(dir, -1), dist);
-    *pos = Vector3Add(centre, Vector3Scale(dir, -cd));
+    if (!was_car || cd < car_clip_d) car_clip_d = cd;
+    else car_clip_d = fminf(cd, car_clip_d + 7 * dt);
+    *pos = Vector3Add(centre, Vector3Scale(dir, -car_clip_d));
     float floor_y = ground_y(pos->x, pos->z);
     if (floor_y < -1) floor_y = 0;
     pos->y = fmaxf(pos->y, floor_y + 0.35f);
@@ -143,7 +145,7 @@ void camera_update(const Input *in, float dt)
 {
     Ped *p = &peds[PLAYER];
     bool incar = p->used && p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used;
-    if (in->hit & BTN_CAM) dist_mode = (dist_mode + 1) % 3;
+    if (in->hit & BTN_CAM) camera_distance_mode = (camera_distance_mode + 1) % 3;
     if (fabsf(in->lx) + fabsf(in->ly) > 1e-5f) look_idle_s = 0; else look_idle_s += dt;
 
     if (!incar) {
@@ -171,6 +173,14 @@ void camera_update(const Input *in, float dt)
     float k = car_k < 0.01f ? 0 : car_k > 0.99f ? 1 : car_k;
     cam.position = Vector3Lerp(fp, cp, k);
     cam.target = Vector3Lerp(ft, ct, k);
+    if (k > 0 && k < 1) {
+        Vector3 ray = Vector3Subtract(cam.position, pivot_s);
+        float len = Vector3Length(ray);
+        if (len > 0.01f) {
+            Vector3 dir = Vector3Scale(ray, 1 / len);
+            cam.position = Vector3Add(pivot_s, Vector3Scale(dir, clear_dist(pivot_s, dir, len)));
+        }
+    }
     cam.up = (Vector3){ 0, 1, 0 };
     float fov = Lerp(ff, cf, k);
     cam.fovy = started ? cam.fovy + (fov - cam.fovy) * (1 - expf(-8 * dt)) : fov;

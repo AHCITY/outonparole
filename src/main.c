@@ -1,5 +1,6 @@
 #include "game.h"
 #include "rlgl.h"
+#include "save.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +49,7 @@ static void load_script(const char *path)
     if (!f) { fprintf(stderr, "can't open %s\n", path); exit(1); }
     char line[128];
     cues = calloc(4096, sizeof *cues);
+    if (!cues) { fclose(f); fprintf(stderr, "can't allocate script cues\n"); exit(1); }
     while (fgets(line, sizeof line, f) && ncues < 4096) {
         Cue c = {0};
         if (line[0] == '#' || sscanf(line, "%f %15s", &c.t, c.cmd) < 2) continue;
@@ -94,7 +96,7 @@ static bool script_step(Input *in)
 
 static uint16_t last_held;
 
-static Input read_input(void)
+static Input read_input(float frame_dt)
 {
     Input in = {0};
     if (IsKeyDown(KEY_D)) in.mx += 1;
@@ -131,8 +133,8 @@ static Input read_input(void)
         if (fabsf(sx) > 0.15f) in.mx = sx;
         if (fabsf(sy) > 0.15f) in.my = -sy;
         float rx = GetGamepadAxisMovement(0, GAMEPAD_AXIS_RIGHT_X), ry = GetGamepadAxisMovement(0, GAMEPAD_AXIS_RIGHT_Y);
-        if (fabsf(rx) > 0.12f) in.lx += rx * 3.0f * DT;
-        if (fabsf(ry) > 0.12f) in.ly += ry * 2.0f * DT;
+        if (fabsf(rx) > 0.12f) in.lx += rx * 3.0f * frame_dt;
+        if (fabsf(ry) > 0.12f) in.ly += ry * 2.0f * frame_dt;
         float rt = (GetGamepadAxisMovement(0, GAMEPAD_AXIS_RIGHT_TRIGGER) + 1) * 0.5f;
         float lt = (GetGamepadAxisMovement(0, GAMEPAD_AXIS_LEFT_TRIGGER) + 1) * 0.5f;
         if (peds[PLAYER].car >= 0) { if (rt > 0.05f || lt > 0.05f) in.my = rt - lt; }
@@ -272,6 +274,7 @@ int main(int argc, char **argv)
 {
     uint32_t seed = 1;
     const char *script = NULL, *replay = NULL, *record = NULL, *save_inputs = NULL;
+    const char *progress = NULL;
     float seconds = 0, hours = 17.5f;
     int w = 1600, h = 900;
     bool fast = false, hidden = false;
@@ -282,6 +285,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--script")) { script = v; i++; }
         else if (!strcmp(a, "--replay")) { replay = v; i++; }
         else if (!strcmp(a, "--save-inputs")) { save_inputs = v; i++; }
+        else if (!strcmp(a, "--save-file") && *v) { progress = v; i++; }
         else if (!strcmp(a, "--record")) { record = v; i++; }
         else if (!strcmp(a, "--seconds")) { seconds = (float)atof(v); i++; }
         else if (!strcmp(a, "--size")) { sscanf(v, "%dx%d", &w, &h); i++; }
@@ -293,6 +297,9 @@ int main(int argc, char **argv)
         else { fprintf(stderr, "unknown option %s\n", a); return 1; }
     }
     bool offscreen = record || script || replay;
+    char progress_path[640];
+    if (!offscreen && seed == 1 && !progress && save_path_default(progress_path, sizeof progress_path))
+        progress = progress_path;
     shot_w = w; shot_h = h;
     audio_offline = offscreen;
 
@@ -302,6 +309,7 @@ int main(int argc, char **argv)
     SetConfigFlags(flags);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(offscreen ? 960 : w, offscreen ? 540 : h, "Out on Parole");
+    if (!IsWindowReady()) return 1;
     SetExitKey(KEY_NULL);
     if (!offscreen) DisableCursor();   // macOS shrinks a too-big window itself; SetWindowSize on retina broke raylib's sizes
 
@@ -310,11 +318,12 @@ int main(int argc, char **argv)
     render_init();
     audio_init();
     world_build(seed);
-    day_hours = hours;
+    day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
     respawn(police_pos);
     for (int i = 0; i < 40; i++) tick(&(Input){0}); // let traffic and people spread out
     game_s = 0;
     ticks = 0;
+    if (progress && save_load(progress, seed)) camera_update(&(Input){0}, DT);
 
     FILE *inputs = NULL;
     if (replay) {
@@ -343,6 +352,7 @@ int main(int argc, char **argv)
     if (record) rec_open(&rec, record, shot_w, shot_h, TICK_HZ);
 
     float acc = 0;
+    float next_save = 30;
     while (!WindowShouldClose()) {
         if (offscreen) {
             Input in = {0};
@@ -374,16 +384,22 @@ int main(int argc, char **argv)
 
         // frames and ticks don't line up, so input piles up until a tick eats it
         static Input pending;
-        Input now = read_input();
+        float frame_dt = fminf(GetFrameTime(), 0.1f);
+        Input now = read_input(frame_dt);
         pending.mx = now.mx; pending.my = now.my; pending.held = now.held;
         pending.lx += now.lx; pending.ly += now.ly; pending.hit |= now.hit;
-        acc += fminf(GetFrameTime(), 0.1f);
+        acc += frame_dt;
         while (acc >= DT) {
             if (inputs) fwrite(&pending, sizeof pending, 1, inputs);
             tick(&pending);
             pending.lx = pending.ly = 0;
             pending.hit = 0;
             acc -= DT;
+        }
+        if (seconds > 0 && game_s >= seconds) break;
+        if (progress && game_s >= next_save && mode == MODE_PLAY) {
+            save_write(progress, seed);
+            next_save = game_s + 30;
         }
         if (mode == MODE_PAUSE) EnableCursor(); else if (IsCursorHidden() == false) DisableCursor();
         if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
@@ -397,6 +413,10 @@ int main(int argc, char **argv)
 
     if (record) rec_close(&rec);
     if (inputs) fclose(inputs);
+    if (progress) save_write(progress, seed);
+    free(cues);
+    audio_close();
+    if (rt.id) UnloadRenderTexture(rt);
     CloseWindow();
     return 0;
 }

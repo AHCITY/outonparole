@@ -386,6 +386,22 @@ static void stash_tick(void)
     }
 }
 
+uint32_t stash_mask(void)
+{
+    uint32_t mask = 0;
+    for (int i = 0; i < nstash; i++) if (stash[i].got) mask |= 1u << i;
+    return mask;
+}
+
+void stash_restore(uint32_t mask)
+{
+    stash_found = 0;
+    for (int i = 0; i < nstash; i++) {
+        stash[i].got = (mask >> i) & 1u;
+        stash_found += stash[i].got;
+    }
+}
+
 // ---- the lot
 
 void jobs_tick(const Input *in, float dt)

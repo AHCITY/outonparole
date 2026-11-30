@@ -151,19 +151,23 @@ static int nclips, nplain_samples;
 
 float *ogg_decode(const unsigned char *blob, int len, int *n);
 int out_open(void (*fill)(float *out, unsigned frames));
+#ifdef _WIN32
+void out_close(void);
+#endif
 
 static void load_bank(void)
 {
     int n1, n2;
     float *a = ogg_decode(sfx_blob, sfx_blob_len, &n1), *b = ogg_decode(voice_blob, voice_blob_len, &n2);
-    if (!a || !b) return;
-    bank = malloc(sizeof(float) * (n1 + n2));
-    memcpy(bank, a, sizeof(float) * n1);
-    memcpy(bank + n1, b, sizeof(float) * n2);
+    if (a && b) bank = malloc(sizeof(float) * ((size_t)n1 + n2));
+    if (bank) {
+        memcpy(bank, a, sizeof(float) * n1);
+        memcpy(bank + n1, b, sizeof(float) * n2);
+        nplain_samples = n1;
+        nclips = sfx_offsets[S_COUNT];
+    }
     free(a);
     free(b);
-    nplain_samples = n1;
-    nclips = sfx_offsets[S_COUNT];
 }
 
 static int clip_start(int c) { return c < sfx_plain ? sfx_clip_start[c] : nplain_samples + voice_clip_start[c - sfx_plain]; }
@@ -640,6 +644,15 @@ void audio_init(void)
     if (audio_offline) return;
     arng ^= (uint32_t)(GetTime() * 1000) * 2654435761u | 1;
     live = out_open(pull);
+}
+
+void audio_close(void)
+{
+#ifdef _WIN32
+    out_close();
+#endif
+    free(bank);
+    bank = NULL;
 }
 
 // ---- per tick: aim every continuous source from game state
