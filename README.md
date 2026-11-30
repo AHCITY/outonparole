@@ -6,9 +6,13 @@ A compact, early-2000s-style open-world game built in C with raylib. Explore the
 
 ## Launch
 
-Extract the Windows x64 build and run **OutOnParole.exe**. The complete build, including credits and license notices, is **1,172,872 bytes** unpacked or **832,019 bytes** as a ZIP. Required game assets are embedded. See the [build instructions](docs/build.md) for Windows, Linux, and macOS.
+Extract the Windows x64 build and run **OutOnParole.exe**. The complete build, including credits and license notices, is **1,183,164 bytes** unpacked or **837,791 bytes** as a ZIP. Required game assets are embedded. See the [build instructions](docs/build.md) for Windows, Linux, and macOS.
 
 Choose **New Game** to start at the police station. To create a checkpoint, use **Pause → Save Game**. **Continue** restores saved progress and applies any outstanding hospital or arrest recovery. Graphics and audio settings are saved separately.
+
+Look for the garage icon near the police station. Stop nearby and press **G**, then use the arrows and **Enter** to store or retrieve a car. The two slots retain vehicle condition, paint, and headlight setting between sessions. Click the garage icon on the full map for directions.
+
+A full in-game day takes about seven minutes of active play. All graphics presets render at native resolution. Lower presets reduce shadow, lighting, and effects work.
 
 ## Controls
 
@@ -17,8 +21,9 @@ Choose **New Game** to start at the police station. To create a checkpoint, use 
 | WASD, mouse | Move or drive, look and aim |
 | F, Space | Enter or exit a vehicle, jump or handbrake |
 | Shift, C or Ctrl | Sprint, crouch |
-| Left or right mouse, R, Q or E | Fire or aim, reload, switch weapons |
-| H, V | Horn, camera distance |
+| Left or right mouse, R, Q or E | Fire or aim, reload, switch weapons on foot |
+| E, H while driving | Horn, toggle headlights |
+| G, V | Open the nearby garage, camera distance |
 | M, Esc or P, F11 | Hold to view the map, pause, fullscreen |
 | F2 | Open the optional sandbox cheat prompt |
 
@@ -33,7 +38,7 @@ Open **Map** from the pause menu to zoom with the wheel, pan with the middle mou
 
 ## Credits
 
-Original game by [shaydex-codes](https://github.com/shaydex-codes/outonparole). The upstream source has no published license.
+Original game and engine by [shaydex-codes](https://github.com/shaydex-codes/outonparole). The upstream source has no published license. Fork development, gameplay expansion, and technical refinement by [AHCITY](https://github.com/AHCITY).
 
 - Quaternius created the characters, animations, and guns (CC0).
 - comrade1280 created the [Generic Passenger Car Pack](https://sketchfab.com/3d-models/20f9af9b8a404d5cb022ac6fe87f21f5). The original project simplified and recolored the cars. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
