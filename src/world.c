@@ -950,8 +950,11 @@ int world_lamps(Vector3 near, Vector4 *out, int max)
         int k = n < max ? n++ : max - 1;
         while (k > 0 && dist[k - 1] > d) { dist[k] = dist[k - 1]; out[k] = out[k - 1]; k--; }
         dist[k] = d;
-        out[k] = (Vector4){ lamp_pos[i].x, lamp_pos[i].y - 0.3f, lamp_pos[i].z, 21.0f };
+        out[k] = (Vector4){ lamp_pos[i].x, lamp_pos[i].y - 0.3f, lamp_pos[i].z, 1 };
     }
+    float cutoff = n == max ? sqrtf(dist[n-1]) : 110;
+    for (int i = 0; i < n; i++)
+        out[i].w = 1 - sm(fmaxf(0, cutoff - 28), cutoff, sqrtf(dist[i]));
     return n;
 }
 
@@ -2867,7 +2870,6 @@ bool is_water(float x, float z) { return world_coast(x, z) < -1.7f && !on_pier(x
 float ground_y(float x, float z)
 {
     if (on_pier(x, z)) return 0.05f;
-    if (is_water(x, z)) return -2;
     if (x > xmin_o && x < xmax_o && z > zmin_o && z < zmax_o) {
         if (z >= gz[0] - rhz[0] && z <= gz[ngz-1] + rhz[ngz-1])
             for (int i = 0; i < ngx; i++) if (fabsf(x - gx[i]) < rhx[i]) return 0;
@@ -2877,7 +2879,16 @@ float ground_y(float x, float z)
     }
     if (x >= xmax_o && x < xmax_o + 9 && z > zmin_o && z < zmax_o + 9) return SWY + 0.01f;
     if (z >= zmax_o && z < zmax_o + 9 && x > 152 && x < xmax_o) return SWY + 0.01f;
-    return 0;
+    return fmaxf(-2, th(x, z));
+}
+
+void world_bound(Vector3 *pos, Vector3 *vel, float margin)
+{
+    float limit = WORLD_HALF - margin;
+    if (fabsf(pos->x) > limit && pos->x * vel->x > 0) vel->x = 0;
+    if (fabsf(pos->z) > limit && pos->z * vel->z > 0) vel->z = 0;
+    pos->x = Clamp(pos->x, -limit, limit);
+    pos->z = Clamp(pos->z, -limit, limit);
 }
 
 bool world_push(Vector3 *p, float radius, float height)

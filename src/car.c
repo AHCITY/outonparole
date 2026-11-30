@@ -197,7 +197,10 @@ void car_remove(int ci)
 {
     if (ci < 0 || ci >= MAX_CARS || !cars[ci].used) return;
     Car *c = &cars[ci];
-    if (c->driver == PLAYER) peds[PLAYER].car = -1;
+    if (c->driver == PLAYER) {
+        peds[PLAYER].car = -1;
+        peds[PLAYER].state = PS_IDLE;
+    }
     else if (c->driver >= 0 && peds[c->driver].used && peds[c->driver].car == ci) ped_remove(c->driver);
     for (int w = 0; w < 4; w++) fx_skid(ci * 4 + w, c->pos, 0.2f, false);
     c->used = false;
@@ -353,7 +356,7 @@ static float lock_of(const Car *c, float v)
     float wb = fabsf(m->wheel_pos[0].z - m->wheel_pos[2].z);
     // a slide shouldn't bring back parking-speed steering lock
     float speed2 = dot2(c->vel, c->vel);
-    return atanf(wb / (3.30f + speed2 / (0.91f * G * tune[c->model].grip)));
+    return atanf(wb / (3.25f + speed2 / (0.95f * G * fmaxf(1.08f, tune[c->model].grip))));
 }
 
 static float curve(float x) { return sinf(1.5f * atanf(1.8f * x)); }
@@ -419,7 +422,7 @@ static void step_car(int ci, float dt)
         x->steer_s += clampf(steer_in - x->steer_s, -step, step);
     }
     Vector3 right = qrot(q, V(1, 0, 0));
-    float side_speed = Vector3DotProduct(c->vel, right);
+    float side_speed = dot2(c->vel, left_h(norm2(fwd)));
     float slide = player ? clampf((fabsf(side_speed) / fmaxf(speed, 3) - 0.08f) * 3, 0, 1) : 0;
     float delta = -x->steer_s * lock_of(c, fabsf(vlong_body));
     if (vlong_body > 3 && !c->handbrake) {
@@ -427,6 +430,7 @@ static void step_car(int ci, float dt)
         delta += clampf(beta * (player ? 0.45f + 0.1f * slide : 0.55f), -0.22f, 0.22f);
         delta = clampf(delta, -0.6f, 0.6f);
     }
+    if (player && vlong_body < -0.5f) delta *= 0.88f;
     x->wheel_steer = delta;
 
     // engine force along the car
@@ -511,7 +515,8 @@ static void step_car(int ci, float dt)
         }
         Vector3 lh = left_h(fh);
         float vl = dot2(hv[w], fh), vs = dot2(hv[w], lh);
-        float mu = tn->grip * (front ? 1.05f : 1.0f);
+        float grip = player ? fmaxf(1.08f, tn->grip) : tn->grip;
+        float mu = grip * (front ? 1.05f : 1.0f);
         float fmax = mu * Nw;
         Vector3 f2 = V(0, 0, 0);
         Vector3 rlow = V(rl.x, rl.y * 0.2f, rl.z);
@@ -575,10 +580,10 @@ static void step_car(int ci, float dt)
     (void)side_load;
     if (player && (ground[0] || ground[1]) && (ground[2] || ground[3])) {
         // let the tail swing with the handbrake and settle once it's released
-        float damp = c->handbrake ? 0.55f : 1.30f + 4.2f * slide;
+        float damp = c->handbrake ? 0.55f : 1.65f + 4.4f * slide;
         torque.y -= c->angvel.y * damp * mass;
-        if (!c->handbrake && vlong_body > 0)
-            force = Vector3Subtract(force, Vector3Scale(left_h(norm2(fwd)), mass * side_speed * slide * 1.35f));
+        if (!c->handbrake)
+            force = Vector3Subtract(force, Vector3Scale(left_h(norm2(fwd)), mass * side_speed * (0.6f + slide * 1.65f)));
     }
     c->skid += (clampf(maxskid, 0, 1) - c->skid) * fminf(1, 14 * dt);
 
@@ -618,17 +623,16 @@ static void step_car(int ci, float dt)
 
     // water: engine out, sinks slowly
     Vector3 o = origin_of(c);
-    if (is_water(c->pos.x, c->pos.z) && o.y < 0.1f) {
+    if (x->water || (is_water(c->pos.x, c->pos.z) && o.y < -0.16f)) {
         if (!x->water) {
             x->water = true;
-            fx_burst(FX_WATER, c->pos, V(0, 1, 0), 30);
+            fx_burst(FX_WATER, c->pos, V(0, 1, 0), 16);
             sfx(S_CRASH_SMALL, c->pos, 0.7f, 0.5f);
             c->fire_s = 0;
         }
-        force.y += mass * G * 0.9f;
-        force = Vector3Add(force, Vector3Scale(c->vel, -mass * 2.2f));
-        torque = Vector3Add(torque, Vector3Scale(c->angvel, -mass * 4));
-        if (c->pos.y < -4.2f) { force.y = 0; c->vel.y = fmaxf(c->vel.y, 0); c->pos.y = -4.2f; }
+        float surface = -1.13f + cy;
+        force = Vector3Scale(V(-c->vel.x * 3, (surface - c->pos.y) * 8 - c->vel.y * 5, -c->vel.z * 3), mass);
+        torque = Vector3Scale(Vector3Subtract(Vector3Scale(Vector3CrossProduct(up, V(0, 1, 0)), 5), c->angvel), mass * 3);
     }
 
     // integrate
@@ -648,12 +652,15 @@ static void step_car(int ci, float dt)
     float wl = Vector3Length(c->angvel);
     if (wl > 12) c->angvel = Vector3Scale(c->angvel, 12 / wl);
     c->pos = Vector3Add(c->pos, Vector3Scale(c->vel, dt));
+    world_bound(&c->pos, &c->vel, half_l(c) + 1);
     Quaternion dq = QuaternionMultiply((Quaternion){ c->angvel.x, c->angvel.y, c->angvel.z, 0 }, q);
     c->rot = QuaternionNormalize((Quaternion){ q.x + 0.5f * dt * dq.x, q.y + 0.5f * dt * dq.y, q.z + 0.5f * dt * dq.z, q.w + 0.5f * dt * dq.w });
 
     drive_gear(c, x, reverse ? vabs * 4.6f : fmaxf(vlong_body, 0), reverse ? brk : thr, spinning, dt);
     if (x->water) c->rpm *= 0.9f;
 }
+
+bool car_submerged(const Car *c) { return ex[c - cars].water; }
 
 // wheel visuals and skid marks, once per tick
 static void wheel_fx(int ci, float dt)
@@ -1519,7 +1526,8 @@ static void manage_population(void)
     bool wedged = (c->ai == AI_TRAFFIC || c->ai == AI_FLEE) && c->stuck_s > 8 && !in_view(c->pos, 400);
     bool junk = (c->ai == AI_NONE || c->ai == AI_WRECK || c->ai == AI_PARKED) && d > 300 && !in_view(c->pos, 500);
     bool off_world = fabsf(c->pos.x) > WORLD_HALF + 60 || fabsf(c->pos.z) > WORLD_HALF + 60;
-    if ((far && (c->ai == AI_TRAFFIC || c->ai == AI_FLEE)) || wedged || junk || off_world || c->pos.y < -5.5f) car_remove(i);
+    if ((far && (c->ai == AI_TRAFFIC || c->ai == AI_FLEE)) || wedged || junk || off_world ||
+        (ex[i].water && d > 55) || c->pos.y < -5.5f) car_remove(i);
 }
 
 // ---------------------------------------------------------------- per-car update
@@ -1558,7 +1566,7 @@ static void fire_and_smoke(int ci, float dt)
 
 static void lights_flags(Car *c)
 {
-    c->lights = night() && c->ai != AI_WRECK;
+    c->lights = night() && c->ai != AI_WRECK && !car_submerged(c);
 }
 
 static void control(int ci, float dt)

@@ -15,6 +15,8 @@ Vector3 r_sun_col, r_amb_col, r_fog_col;
 float r_night;
 
 #define SH_SIZE 4096
+int render_quality = 2;
+static int shadow_size = SH_SIZE;
 #define SH_HALF 80.0f
 #define MSAA 4
 #define NB 6
@@ -230,10 +232,11 @@ static const char *FS_COMMON = GLSL(
         if (uNight > 0.01) {
             for (int i = 0; i < uNLamps; i++) {
                 vec3 d = uLamps[i].xyz - p;
-                float r = uLamps[i].w, q = dot(d, d) / (r * r);
+                float q = dot(d, d) * (1.0 / 529.0);
                 if (q >= 1.0) continue;
                 float a = (1.0 - q) * (1.0 - q) / (1.0 + q * 3.0);
-                c += vec3(1.0, 0.65, 0.32) * 3.0 * uNight * a * (max(dot(n, normalize(d)), 0.0) * 0.8 + 0.2);
+                c += vec3(1.0, 0.52, 0.16) * 3.6 * uNight * a * uLamps[i].w *
+                    (max(dot(n, normalize(d)), 0.0) * 0.8 + 0.2);
             }
         }
         // Compress overlapping light pools before material shading, preserving their hue.
@@ -735,11 +738,12 @@ static void make_targets(int w, int h)
     glBindFramebuffer(GL_FRAMEBUFFER, T.msaa_fbo);
     glGenRenderbuffers(1, &T.msaa_col);
     glBindRenderbuffer(GL_RENDERBUFFER, T.msaa_col);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, MSAA, GL_RGBA16F, w, h);
+    int samples = 1 << render_quality;
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA16F, w, h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, T.msaa_col);
     glGenRenderbuffers(1, &T.msaa_depth);
     glBindRenderbuffer(GL_RENDERBUFFER, T.msaa_depth);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, MSAA, GL_DEPTH_COMPONENT24, w, h);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, T.msaa_depth);
     fbo_check("msaa");
 
@@ -892,13 +896,13 @@ static void shadow_matrix(Vector3 center)
     Vector3 ld = S.ldir;
     if (ld.y > 0.97f) ld = Vector3Normalize((Vector3){ ld.x, 0.97f, ld.z + 0.1f });
     Matrix lv = MatrixLookAt(Vector3Scale(ld, 300), (Vector3){ 0 }, up);
-    float texel = 2 * SH_HALF / SH_SIZE;
+    float texel = 2 * SH_HALF / shadow_size;
     Vector3 c = Vector3Transform(center, lv);
     c.x = floorf(c.x / texel) * texel;
     c.y = floorf(c.y / texel) * texel;
     Matrix o = MatrixOrtho(c.x - SH_HALF, c.x + SH_HALF, c.y - SH_HALF, c.y + SH_HALF, -c.z - 400, -c.z + 400);
     S.lvp = MatrixMultiply(lv, o);
-    S.shinfo[0] = texel; S.shinfo[1] = 800; S.shinfo[2] = 1.0f / SH_SIZE; S.shinfo[3] = 1;
+    S.shinfo[0] = texel; S.shinfo[1] = 800; S.shinfo[2] = 1.0f / shadow_size; S.shinfo[3] = 1;
 }
 
 static void collect_lights(void)
@@ -930,7 +934,7 @@ static void collect_lights(void)
     S.nlamps = 0;
     if (S.night > 0.02f) {
         Vector4 lp[32];
-        int nl = world_lamps(S.cam, lp, 32);
+        int nl = world_lamps(S.cam, lp, 16 + render_quality * 8);
         for (int i = 0; i < nl; i++) memcpy(&S.lamps[i * 4], &lp[i], sizeof(Vector4));
         S.nlamps = nl;
     }
@@ -1018,7 +1022,19 @@ void render_frame(int w, int h)
     GLint fbo, vp[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
     glGetIntegerv(GL_VIEWPORT, vp);
-    if (w != T.w || h != T.h) make_targets(w, h);
+    static int last_quality = -1;
+    static const float scale[] = {0.62f, 0.8f, 1};
+    w = (int)fmaxf(1, w * scale[render_quality]);
+    h = (int)fmaxf(1, h * scale[render_quality]);
+    if (w != T.w || h != T.h || render_quality != last_quality) make_targets(w, h);
+    last_quality = render_quality;
+    int desired = 1024 << render_quality;
+    if (desired != shadow_size) {
+        shadow_size = desired;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, shadow_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadow_size, shadow_size, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+    }
 
     // camera, with shake
     float sh = fx_shake_amount();
@@ -1056,7 +1072,7 @@ void render_frame(int w, int h)
     if (shadows) {
         cur_pass = PASS_SHADOW;
         glBindFramebuffer(GL_FRAMEBUFFER, shadow_fbo);
-        glViewport(0, 0, SH_SIZE, SH_SIZE);
+        glViewport(0, 0, shadow_size, shadow_size);
         glClear(GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
@@ -1096,7 +1112,7 @@ void render_frame(int w, int h)
     glDepthMask(GL_TRUE);
 
     world_cull(r_vp, eye, 1e9f);
-    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    if (render_quality) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     use(&pr_world);
     world_draw_part(GEO_GROUND);
     world_draw_part(GEO_SOLID);

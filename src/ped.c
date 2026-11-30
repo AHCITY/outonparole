@@ -374,7 +374,10 @@ static void board(int i)
     Ped *p = &peds[i];
     Priv *v = &pv[i];
     int ci = v->enter_car;
-    if (ci < 0 || !cars[ci].used || cars[ci].health <= 0) { p->state = PS_IDLE; return; }
+    if (ci < 0 || !cars[ci].used || cars[ci].health <= 0 || car_submerged(&cars[ci])) {
+        p->state = PS_IDLE;
+        return;
+    }
     Car *c = &cars[ci];
     int d = c->driver;
     if (d >= 0 && d != i && peds[d].used) {
@@ -398,7 +401,8 @@ static void try_enter(int i)
     Ped *p = &peds[i];
     Priv *v = &pv[i];
     int ci = car_near(p->pos, DOOR_REACH_M);
-    if (ci < 0 || !cars[ci].used || cars[ci].health <= 0 || fabsf(car_speed(&cars[ci])) > 9) return;
+    if (ci < 0 || !cars[ci].used || car_submerged(&cars[ci]) ||
+        cars[ci].health <= 0 || fabsf(car_speed(&cars[ci])) > 9) return;
     const CarModel *m = &car_models[cars[ci].model];
     float hw = m->size.x * 0.5f, hl = m->size.z * 0.5f, sx = m->seat.x >= 0 ? 1 : -1;
     Vector3 lp = Vector3Transform(p->pos, MatrixInvert(car_matrix(&cars[ci])));
@@ -505,8 +509,8 @@ static void player_foot(const Input *in, float dt)
     Vector3 start = p->pos;
     p->pos.x += hv.x * dt;
     p->pos.z += hv.z * dt;
-    p->pos.x = Clamp(p->pos.x, -WORLD_HALF + 2, WORLD_HALF - 2);
-    p->pos.z = Clamp(p->pos.z, -WORLD_HALF + 2, WORLD_HALF - 2);
+    world_bound(&p->pos, &p->vel, 2);
+    hv.x = p->vel.x; hv.z = p->vel.z;
     bool bumped = world_push(&p->pos, 0.32f, 1.75f);
     bumped |= cars_push(&p->pos, 0.35f);
 
@@ -542,9 +546,9 @@ static void player_foot(const Input *in, float dt)
         }
         if (p->pos.y <= gy && v->vy <= 0) { p->pos.y = gy; land(p, v); }
     }
-    if (water && v->grounded && p->pos.y < -1) {
+    if (water && p->pos.y < -1) {
         v->drown_s += dt;
-        if (v->drown_s > 5) ped_damage(PLAYER, 1000, (Vector3){0}, -1, -1);
+        if (v->drown_s > 1.65f) ped_damage(PLAYER, 1000, (Vector3){0}, -1, -1);
     } else v->drown_s = fmaxf(0, v->drown_s - dt * 2);
 
     if (bumped) {
@@ -584,7 +588,7 @@ static void player_car(const Input *in, float dt)
     v->speed = 0;
     anim_to(PLAYER, A_DRIVE, 0);
     v->rate = 0.35f;
-    if ((in->hit & BTN_ENTER) && v->sit > 0.5f) leave_car(PLAYER, false);
+    if (car_submerged(c) || ((in->hit & BTN_ENTER) && v->sit > 0.5f)) leave_car(PLAYER, false);
 }
 
 static void handle_rag(int i, float dt);
@@ -599,6 +603,7 @@ static void player_tick(const Input *in0, float dt)
 
     if (v->rag_on && p->state != PS_RAGDOLL && p->state != PS_DEAD) { v->rag_on = false; v->getup = -1; v->grounded = true; }
     if (p->health <= 0 && p->state != PS_DEAD) die(PLAYER, (Vector3){0}, -1);
+    if (p->state == PS_IN_CAR && p->car < 0) p->state = PS_IDLE;
     if (p->car >= 0 && (!cars[p->car].used || cars[p->car].health <= 0) && p->state == PS_IN_CAR) {
         int ci = p->car;
         if (cars[ci].used) { Vector3 up = { 0, 5, 0 }; leave_car(PLAYER, false); ped_damage(PLAYER, 40, up, -1, -1); }
@@ -620,6 +625,7 @@ static void player_tick(const Input *in0, float dt)
         v->state_s -= dt;
         p->vel = Vector3Scale(p->vel, expf(-2.5f * dt));
         p->pos = Vector3Add(p->pos, Vector3Scale(p->vel, dt));
+        world_bound(&p->pos, &p->vel, 2);
         world_push(&p->pos, 0.32f, 1.75f);
         p->pos.y = ground_y(p->pos.x, p->pos.z);
         v->speed = 0;
@@ -830,6 +836,7 @@ static void npc_tick(int i, float dt)
             break;
         }
         seat_update(i, dt);
+        if (car_submerged(&cars[p->car])) { ped_exit_car(i, true); break; }
         if (cars[p->car].health <= 0) { ped_damage(i, 300, (Vector3){ 0, 6, 0 }, -1, -1); break; }
         if (p->kind == PED_CIV && p->panic > 0.6f && fabsf(car_speed(&cars[p->car])) < 5) {
             v->state_s += dt;
@@ -999,6 +1006,14 @@ static void player_init(void)
     v->rate = v->prev_rate = 1;
 }
 
+void ped_reset_player(Vector3 pos)
+{
+    Ped *p = &peds[PLAYER];
+    if (p->used && p->car >= 0 && cars[p->car].driver == PLAYER) cars[p->car].driver = -1;
+    p->pos = pos;
+    p->health = 100;
+    player_init();
+}
 
 
 static void near_misses(void)

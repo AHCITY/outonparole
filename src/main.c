@@ -1,6 +1,9 @@
 #include "game.h"
 #include "rlgl.h"
 #include "save.h"
+#include "jobs.h"
+#include "combat.h"
+#include "ped.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +16,10 @@ uint64_t ticks;
 
 static uint32_t rng = 0x9e3779b9;
 static float mode_s;
+static const char *checkpoint_path;
+static uint32_t checkpoint_seed;
+static int recovery_cash;
+bool continue_available, hud_visible = true;
 
 uint32_t rnd(void)
 {
@@ -80,6 +87,7 @@ static bool script_step(Input *in)
         else if (!strcmp(c->cmd, "release")) script_in.held &= ~btn_bit(c->arg);
         else if (!strcmp(c->cmd, "tap")) script_tap |= btn_bit(c->arg);
         else if (!strcmp(c->cmd, "hours")) day_hours = c->x;
+        else if (!strcmp(c->cmd, "hud")) hud_visible = c->x != 0;
         else if (!strcmp(c->cmd, "shot")) { want_shot = true; snprintf(shot_name, sizeof shot_name, "%s", c->arg); }
         else if (!strcmp(c->cmd, "teleport")) { peds[PLAYER].pos = (Vector3){ c->x, 0, c->y }; }
         else if (!strncmp(c->cmd, "drone", 5)) drone_cmd(c->cmd, c->v);
@@ -160,16 +168,45 @@ static Input read_input(float frame_dt)
 
 void respawn(Vector3 at)
 {
-    Ped *p = &peds[PLAYER];
-    if (p->car >= 0) { cars[p->car].driver = -1; p->car = -1; }
-    p->pos = at;
-    p->vel = (Vector3){0};
-    p->health = 100;
-    p->armor = 0;
-    p->state = PS_IDLE;
+    uint32_t gear[W_COUNT - 1];
+    if (peds[PLAYER].used) gear_snapshot(gear);
+    else memset(gear, 0, sizeof gear);
+    ped_reset_player(at);
+    gear_restore(gear, W_FIST);
+    cam_yaw = peds[PLAYER].yaw;
     weapon_stow();
     cops_reset();
     mode = MODE_PLAY;
+    mode_s = 0;
+}
+
+void cheat_apply(const char *code)
+{
+    static int spawned;
+    static float spawn_s = -10;
+    Ped *p = &peds[PLAYER];
+    Car *c = p->car >= 0 ? &cars[p->car] : NULL;
+    if (!strcmp(code, "CAR") && !c && spawned < 4 && game_s >= spawn_s + 4) {
+        Vector3 d = {sinf(p->yaw), 0, cosf(p->yaw)};
+        Vector3 at = Vector3Add(p->pos, Vector3Scale(d, 5));
+        int lane = nearest_lane(at, 18);
+        if (lane >= 0) {
+            Lane *l = &lanes[lane];
+            Vector3 f = Vector3Normalize(Vector3Subtract(l->b, l->a));
+            float along = Clamp(Vector3DotProduct(Vector3Subtract(at, l->a), f), 0, l->len);
+            at = Vector3Add(l->a, Vector3Scale(f, along));
+            if (Vector3DistanceSqr(at, p->pos) > 9 && car_spawn(CAR_COMPACT, at, atan2f(f.x, f.z), AI_PARKED) >= 0) {
+                spawned++; spawn_s = game_s;
+            }
+        }
+    } else if (c && !car_submerged(c) && !strcmp(code, "REPAIR")) c->health = 1000;
+    else if (c && !car_submerged(c) && !strcmp(code, "UPRIGHT")) {
+        Vector3 f = car_fwd(c);
+        c->rot = QuaternionFromAxisAngle((Vector3){0, 1, 0}, atan2f(f.x, f.z));
+        c->pos.y = fmaxf(c->pos.y, ground_y(c->pos.x, c->pos.z) + 0.5f);
+        c->vel = c->angvel = (Vector3){0};
+    } else if (!strcmp(code, "DAY")) day_hours = day_hours < 20 && day_hours >= 6 ? 23 : 13;
+    else if (!strcmp(code, "HUD")) hud_visible = !hud_visible;
 }
 
 static void tick(const Input *in)
@@ -186,16 +223,22 @@ static void tick(const Input *in)
     combat_tick(in, DT);
     jobs_tick(in, DT);
     missions_tick(in, DT);
+    hud_navigation_tick();
     cops_tick(DT);
     fx_tick(DT);
-    audio_tick(DT);
     camera_update(in, DT);
+    audio_tick(DT);
 
     if (mode == MODE_DEAD || mode == MODE_BUSTED) {
+        if (mode_s == 0) {
+            int fee = mode == MODE_DEAD ? 500 : 250;
+            recovery_cash = cash > fee ? cash - fee : 0;
+            if (checkpoint_path && save_incident(checkpoint_path, checkpoint_seed, mode, recovery_cash))
+                continue_available = true;
+        }
         mode_s += DT;
         if (mode_s > 4.5f) {
-            int fee = mode == MODE_DEAD ? 500 : 250;
-            cash = cash > fee ? cash - fee : 0;
+            cash = recovery_cash;
             respawn(mode == MODE_DEAD ? hospital_pos : police_pos);
         }
     } else mode_s = 0;
@@ -276,6 +319,7 @@ int main(int argc, char **argv)
     float seconds = 0, hours = 17.5f;
     int w = 1600, h = 900;
     bool fast = false, hidden = false, start_play = false;
+    int preset = -1;
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
@@ -293,12 +337,20 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--fast")) fast = true;
         else if (!strcmp(a, "--hidden")) hidden = true;
         else if (!strcmp(a, "--play")) start_play = true;
+        else if (!strcmp(a, "--quality")) { preset = (int)Clamp(atoi(v), 0, 2); i++; }
         else { fprintf(stderr, "unknown option %s\n", a); return 1; }
     }
     bool offscreen = record || script || replay;
     char progress_path[640];
     if (!offscreen && seed == 1 && !progress && save_path_default(progress_path, sizeof progress_path))
         progress = progress_path;
+    checkpoint_path = progress;
+    checkpoint_seed = seed;
+    bool have_settings = progress && settings_load(progress);
+    if (preset >= 0) render_quality = preset;
+    int pending_outcome = 0, pending_balance = 0;
+    continue_available = progress && (save_exists(progress, seed) ||
+                                       save_recovery(progress, seed, &pending_outcome, &pending_balance));
     shot_w = w; shot_h = h;
     audio_offline = offscreen;
 
@@ -317,12 +369,15 @@ int main(int argc, char **argv)
     audio_set_paused(!offscreen);
     audio_init();
     world_build(seed);
+    if (!offscreen) hud_prepare();
     day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
     respawn(police_pos);
     for (int i = 0; i < 40; i++) tick(&(Input){0}); // let traffic and people spread out
     game_s = 0;
     ticks = 0;
-    if (progress && save_load(progress, seed)) camera_update(&(Input){0}, DT);
+    uint32_t initial_gear[W_COUNT - 1];
+    gear_snapshot(initial_gear);
+    int initial_weapon = peds[PLAYER].weapon;
 
     FILE *inputs = NULL;
     if (replay) {
@@ -351,12 +406,12 @@ int main(int argc, char **argv)
     if (record) rec_open(&rec, record, shot_w, shot_h, TICK_HZ);
 
     float acc = 0;
-    float next_save = 30;
     Input pending = {0};
     int paused_from = MODE_PLAY;
     bool captured = false, logged_pause = false;
     uint16_t blocked = 0;
     if (!offscreen && !start_play && !(hidden && seconds > 0)) mode = MODE_TITLE;
+    hud_menu_reset();
     while (!WindowShouldClose()) {
         if (offscreen) {
             Input in = {0};
@@ -392,13 +447,42 @@ int main(int argc, char **argv)
         float frame_dt = fminf(GetFrameTime(), 0.1f);
         if (menu) {
             int action = focused ? hud_menu_update(width, height) : MENU_NONE;
-            if (action == MENU_PLAY) {
+            if (action == MENU_QUIT) break;
+            if (action == MENU_SAVE) {
+                if (progress && paused_from == MODE_PLAY && save_write(progress, seed)) {
+                    continue_available = true;
+                    hud_msg("Game saved", 3);
+                } else hud_msg("Save unavailable", 3);
+            } else if (action == MENU_NEW || action == MENU_CONTINUE) {
+                respawn(police_pos);
+                cash = 0;
+                day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
+                missions_restore(0);
+                jobs_reset();
+                hud_navigation_reset();
+                gear_restore(initial_gear, initial_weapon);
+                if (action == MENU_CONTINUE && progress) {
+                    int old_cam = camera_distance_mode, old_vol = audio_volume;
+                    save_load(progress, seed);
+                    if (have_settings) {
+                        camera_distance_mode = old_cam;
+                        audio_volume = old_vol;
+                    }
+                    if (save_recovery(progress, seed, &pending_outcome, &pending_balance)) {
+                        cash = pending_balance;
+                        respawn(pending_outcome == MODE_DEAD ? hospital_pos : police_pos);
+                    }
+                }
+                camera_update(&(Input){0}, DT);
+                if (logged_pause && inputs) fwrite(&(Input){ .hit = BTN_PAUSE }, sizeof pending, 1, inputs);
+                logged_pause = false;
+                hud_menu_reset();
+            } else if (action == MENU_PLAY) {
                 mode = paused_from;
                 if (logged_pause && inputs) fwrite(&(Input){ .hit = BTN_PAUSE }, sizeof pending, 1, inputs);
                 logged_pause = false;
                 hud_menu_reset();
             } else if (action == MENU_TITLE) {
-                if (progress && paused_from == MODE_PLAY) save_write(progress, seed);
                 mode = MODE_TITLE;
                 hud_menu_reset();
             }
@@ -411,10 +495,12 @@ int main(int argc, char **argv)
             blocked &= now.held;
             now.hit &= ~blocked;
             now.held &= ~blocked;
-            if (!focused || (now.hit & BTN_PAUSE)) {
+            bool cheat = focused && mode == MODE_PLAY && IsKeyPressed(KEY_F2);
+            if (!focused || cheat || (now.hit & BTN_PAUSE)) {
                 paused_from = mode;
                 mode = MODE_PAUSE;
                 hud_menu_reset();
+                if (cheat) hud_cheat_open();
                 logged_pause = paused_from == MODE_PLAY;
                 if (logged_pause && inputs) fwrite(&(Input){ .hit = BTN_PAUSE }, sizeof pending, 1, inputs);
             } else {
@@ -442,11 +528,8 @@ int main(int argc, char **argv)
         }
         if (menu && want_capture)
             blocked = read_input(0).held & (BTN_FIRE | BTN_AIM | BTN_ENTER | BTN_JUMP | BTN_PAUSE);
+        audio_service();
         if (seconds > 0 && game_s >= seconds) break;
-        if (progress && game_s >= next_save && mode == MODE_PLAY) {
-            save_write(progress, seed);
-            next_save = game_s + 30;
-        }
         if (focused && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
 
         BeginDrawing();
@@ -458,7 +541,7 @@ int main(int argc, char **argv)
 
     if (record) rec_close(&rec);
     if (inputs) fclose(inputs);
-    if (progress) save_write(progress, seed);
+    if (!offscreen && progress) settings_write(progress);
     free(cues);
     audio_close();
     if (rt.id) UnloadRenderTexture(rt);

@@ -170,6 +170,8 @@ void cars_tick(float dt);
 void cars_draw(int pass);
 int  car_near(Vector3 p, float r);      // closest car within r, or -1
 bool cars_push(Vector3 *p, float radius);  // keep a person out of car bodies, true on contact
+bool car_submerged(const Car *c);
+void world_bound(Vector3 *pos, Vector3 *vel, float margin);
 void car_drive_to(int c, Vector3 target, float speed_ms, bool reckless); // sets pedals/steer toward a point (cops, fleeing)
 
 // ---- people (ped.c). peds[0] is the player.
@@ -217,6 +219,7 @@ Vector3 ped_hand(const Ped *p);                      // right hand, world
 void ped_alarm(Vector3 p, float radius, int source); // gunshots, crashes, explosions: people nearby react
 void ped_play(int i, int anim);                      // one-shot action (punch, shoot, reload) over the current state
 void ped_remove(int i);
+void ped_reset_player(Vector3 pos);
 int  ped_at(Vector3 p, float r, int ignore);         // closest live ped within r, or -1
 
 // ---- combat (combat.c)
@@ -298,12 +301,21 @@ void voice(int id, Vector3 p, float vol, int ped);  // a spoken line; ped picks 
 void audio_tick(float dt);                 // engines, sirens, fire, radio from game state
 void audio_set_paused(bool paused);
 extern int audio_volume;
+extern int vehicle_volume, effects_volume;
+extern int render_quality;
+void audio_service(void);
 void audio_render(float *out, int frames); // stereo interleaved, 44100 Hz; used live and by --record
 
 // ---- hud (hud.c)
 
 void hud_draw(int w, int h);
-enum { MENU_NONE, MENU_PLAY, MENU_TITLE };
+enum { MENU_NONE, MENU_PLAY, MENU_TITLE, MENU_NEW, MENU_CONTINUE, MENU_SAVE, MENU_QUIT };
+extern bool continue_available, hud_visible;
+void hud_cheat_open(void);
+void cheat_apply(const char *code);
+void hud_navigation_tick(void);
+void hud_navigation_reset(void);
+void hud_prepare(void);
 int hud_menu_update(int w, int h);
 void hud_menu_reset(void);
 void hud_msg(const char *text, float secs);

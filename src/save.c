@@ -41,10 +41,10 @@ bool save_path_default(char *path, size_t capacity)
     return n >= 0 && (size_t)n < capacity;
 }
 
-static uint32_t hash(const unsigned char *p)
+static uint32_t hash(const unsigned char *p, int size)
 {
     uint32_t value = 2166136261u;
-    for (int i = 0; i < CHECKSUM * 4; i++) value = (value ^ p[i]) * 16777619u;
+    for (int i = 0; i < size; i++) value = (value ^ p[i]) * 16777619u;
     return value;
 }
 
@@ -62,30 +62,51 @@ static float bits_float(uint32_t bits)
     return value;
 }
 
-bool save_load(const char *path, uint32_t seed)
+static bool read_words(const char *path, uint32_t *data, int count)
 {
     FILE *file = fopen(path, "rb");
     if (!file) return false;
     unsigned char bytes[WORDS * 4];
-    bool ok = fread(bytes, 1, sizeof bytes, file) == sizeof bytes && fgetc(file) == EOF && !ferror(file);
+    int size = count * 4;
+    bool ok = fread(bytes, 1, size, file) == (size_t)size && fgetc(file) == EOF && !ferror(file);
     fclose(file);
     if (!ok) return false;
 
-    uint32_t data[WORDS] = {0};
-    for (int i = 0; i < WORDS; i++)
+    memset(data, 0, size);
+    for (int i = 0; i < count; i++)
         for (int b = 0; b < 4; b++) data[i] |= (uint32_t)bytes[4*i+b] << (8*b);
+    return data[count - 1] == hash(bytes, size - 4);
+}
+
+static bool save_read(const char *path, uint32_t seed, uint32_t *data)
+{
+    if (!read_words(path, data, WORDS)) return false;
     unsigned cam_mode = data[CAMERA] & 255u;
     unsigned volume = data[FORMAT] == format_v1 ? 10 : data[CAMERA] >> 8;
     if ((data[FORMAT] != format_v1 && data[FORMAT] != format_v2) ||
-        data[SEED] != seed || data[CHECKSUM] != hash(bytes) ||
+        data[SEED] != seed ||
         data[CASH] > INT_MAX || data[HEALTH] == 0 || data[HEALTH] > 100 ||
         data[ARMOR] > 100 || cam_mode >= 3 || volume > 10 ||
         (data[FORMAT] == format_v1 && data[CAMERA] != cam_mode) || data[EQUIPPED] >= W_COUNT) return false;
 
     float x = bits_float(data[POS_X]), z = bits_float(data[POS_Z]);
     float yaw = bits_float(data[HEADING]), hours = bits_float(data[HOURS]);
-    if (!(fabsf(x) <= WORLD_HALF && fabsf(z) <= WORLD_HALF && fabsf(yaw) <= 2 * PI &&
-          hours >= 0 && hours < 24)) return false;
+    return fabsf(x) <= WORLD_HALF && fabsf(z) <= WORLD_HALF && fabsf(yaw) <= 2 * PI &&
+           hours >= 0 && hours < 24;
+}
+
+bool save_exists(const char *path, uint32_t seed)
+{
+    uint32_t data[WORDS];
+    return save_read(path, seed, data);
+}
+
+bool save_load(const char *path, uint32_t seed)
+{
+    uint32_t data[WORDS];
+    if (!save_read(path, seed, data)) return false;
+    float x = bits_float(data[POS_X]), z = bits_float(data[POS_Z]);
+    float yaw = bits_float(data[HEADING]), hours = bits_float(data[HOURS]);
     Vector3 pos = { x, ground_y(x, z), z };
     if (pos.y < -1) pos = police_pos;
     else world_push(&pos, 0.33f, 1.7f);
@@ -97,12 +118,49 @@ bool save_load(const char *path, uint32_t seed)
     p->armor = (float)data[ARMOR];
     cash = (int)data[CASH];
     day_hours = hours;
-    camera_distance_mode = (int)cam_mode;
-    audio_volume = (int)volume;
+    camera_distance_mode = (int)(data[CAMERA] & 255u);
+    audio_volume = data[FORMAT] == format_v1 ? 10 : (int)(data[CAMERA] >> 8);
     missions_restore(data[MISSIONS]);
     stash_restore(data[STASHES]);
     gear_restore(&data[GEAR], data[EQUIPPED]);
     return true;
+}
+
+static bool write_words(const char *path, const uint32_t *data, int count)
+{
+    unsigned char bytes[WORDS * 4];
+    int check = count - 1;
+    for (int i = 0; i < check; i++)
+        for (int b = 0; b < 4; b++) bytes[4*i+b] = (unsigned char)(data[i] >> (8*b));
+    uint32_t checksum = hash(bytes, check * 4);
+    for (int b = 0; b < 4; b++) bytes[check*4+b] = (unsigned char)(checksum >> (8*b));
+    char tmp[1024];
+#ifdef _WIN32
+    unsigned long pid = GetCurrentProcessId();
+#else
+    unsigned long pid = (unsigned long)getpid();
+#endif
+    int len = snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, pid);
+    if (len < 0 || (size_t)len >= sizeof tmp) return false;
+    FILE *file = fopen(tmp, "wb");
+    if (!file) return false;
+    int size = count * 4;
+    bool ok = fwrite(bytes, 1, size, file) == (size_t)size;
+    ok = fclose(file) == 0 && ok;
+#ifdef _WIN32
+    if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    if (ok) ok = rename(tmp, path) == 0;
+#endif
+    if (!ok) remove(tmp);
+    return ok;
+}
+
+static bool sibling(char out[768], const char *path, const char *ext)
+{
+    if (!path) return false;
+    int n = snprintf(out, 768, "%s.%s", path, ext);
+    return n > 0 && n < 768;
 }
 
 bool save_write(const char *path, uint32_t seed)
@@ -122,29 +180,61 @@ bool save_write(const char *path, uint32_t seed)
         [CAMERA] = (uint32_t)camera_distance_mode | (uint32_t)audio_volume << 8, [EQUIPPED] = (uint32_t)p->weapon,
     };
     gear_snapshot(&data[GEAR]);
-    unsigned char bytes[WORDS * 4];
-    for (int i = 0; i < CHECKSUM; i++)
-        for (int b = 0; b < 4; b++) bytes[4*i+b] = (unsigned char)(data[i] >> (8*b));
-    uint32_t checksum = hash(bytes);
-    for (int b = 0; b < 4; b++) bytes[CHECKSUM*4+b] = (unsigned char)(checksum >> (8*b));
+    if (!write_words(path, data, WORDS)) return false;
+    char marker[768];
+    if (sibling(marker, path, "respawn")) remove(marker);
+    return true;
+}
 
-    char tmp[1024];
-#ifdef _WIN32
-    unsigned long pid = GetCurrentProcessId();
-#else
-    unsigned long pid = (unsigned long)getpid();
-#endif
-    int len = snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, pid);
-    if (len < 0 || (size_t)len >= sizeof tmp) return false;
-    FILE *file = fopen(tmp, "wb");
-    if (!file) return false;
-    bool ok = fwrite(bytes, 1, sizeof bytes, file) == sizeof bytes;
-    ok = fclose(file) == 0 && ok;
-#ifdef _WIN32
-    if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
-#else
-    if (ok) ok = rename(tmp, path) == 0;
-#endif
-    if (!ok) remove(tmp);
-    return ok;
+static uint32_t checkpoint(const char *path)
+{
+    uint32_t data[WORDS];
+    return read_words(path, data, WORDS) ? data[CHECKSUM] : 0;
+}
+
+bool save_incident(const char *path, uint32_t seed, int outcome, int balance)
+{
+    char marker[768];
+    uint32_t data[6] = {0x3152534f, seed, (uint32_t)outcome, (uint32_t)balance, 0};
+    if (!sibling(marker, path, "respawn")) return false;
+    data[4] = checkpoint(path);
+    return write_words(marker, data, 6);
+}
+
+bool save_recovery(const char *path, uint32_t seed, int *outcome, int *balance)
+{
+    char marker[768];
+    uint32_t data[6];
+    if (!sibling(marker, path, "respawn") || !read_words(marker, data, 6) ||
+        data[0] != 0x3152534f || data[1] != seed ||
+        (data[2] != MODE_DEAD && data[2] != MODE_BUSTED) ||
+        data[3] > INT_MAX || data[4] != checkpoint(path)) return false;
+    *outcome = (int)data[2];
+    *balance = (int)data[3];
+    return true;
+}
+
+bool settings_load(const char *path)
+{
+    char name[768];
+    uint32_t data[7];
+    if (!sibling(name, path, "cfg") || !read_words(name, data, 7) ||
+        data[0] != 0x3143464f || data[1] > 10 || data[2] > 10 ||
+        data[3] > 10 || data[4] > 2 || data[5] > 2) return false;
+    audio_volume = (int)data[1];
+    vehicle_volume = (int)data[2];
+    effects_volume = (int)data[3];
+    render_quality = (int)data[4];
+    camera_distance_mode = (int)data[5];
+    return true;
+}
+
+void settings_write(const char *path)
+{
+    char name[768];
+    uint32_t old[7], data[7] = {0x3143464f, audio_volume, vehicle_volume, effects_volume,
+                              render_quality, camera_distance_mode};
+    if (sibling(name, path, "cfg") &&
+        (!read_words(name, old, 7) || memcmp(old, data, 6 * sizeof(uint32_t))))
+        write_words(name, data, 7);
 }

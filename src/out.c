@@ -8,7 +8,7 @@ static fill_fn fill;
 
 #ifdef _WIN32
 #include <windows.h>
-#define NB 4
+#define NB 3
 static short pcm[NB][FR * 2];
 static WAVEHDR hdr[NB];
 static HWAVEOUT wo;
@@ -26,11 +26,12 @@ static DWORD WINAPI play_buffers(void *unused)
 {
     (void)unused;
     HANDLE events[] = { stopped, played };
+    unsigned next = 0;
     while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
-        for (int i = 0; i < NB; i++) {
-            if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
-            mix(&hdr[i]);
-            if (waveOutWrite(wo, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) return 1;
+        while (hdr[next].dwFlags & WHDR_DONE) {
+            mix(&hdr[next]);
+            if (waveOutWrite(wo, &hdr[next], sizeof hdr[next]) != MMSYSERR_NOERROR) return 1;
+            next = (next + 1) % NB;
         }
     }
     return 0;

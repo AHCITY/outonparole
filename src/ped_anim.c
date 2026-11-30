@@ -298,6 +298,7 @@ void rag_tick(int i)
                 if (x[k].y < gy) {
                     float fall = o[k].y - x[k].y;
                     x[k].y = gy;
+                    if (fall > 0) o[k].y = gy;
                     o[k].x += (x[k].x - o[k].x) * 0.35f;
                     o[k].z += (x[k].z - o[k].z) * 0.35f;
                     if (k < 2 && fall > 0.12f && v->hit_cd <= 0) {
@@ -403,18 +404,6 @@ static void getup_pose(int i, Quaternion *rot, Vector3 *hips)
     *hips = Vector3Lerp(v->gu_hips, ih, k);
 }
 
-// seated people ride the car as it is drawn, not as it was at the end of our tick
-static Matrix seat_xf(const Ped *p, const Priv *v)
-{
-    const Car *c = &cars[p->car];
-    const CarModel *m = &car_models[c->model];
-    Matrix xf = car_matrix(c);
-    Vector3 seat = Vector3Transform((Vector3){ m->seat.x, m->seat.y - SEAT_DROP, m->seat.z }, xf);
-    Vector3 at = Vector3Lerp(v->sit_from, seat, smooth(v->sit));
-    xf.m12 = at.x; xf.m13 = at.y; xf.m14 = at.z;
-    return xf;
-}
-
 // ---- updating the placement and pose
 
 void ped_build(int i)
@@ -423,6 +412,10 @@ void ped_build(int i)
     Ped *p = &peds[i];
     Priv *v = &pv[i];
     if (!ready) return;
+    if (p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used) {
+        v->ready = false;
+        return;
+    }
     Quaternion rot[MAX_BONES];
     Vector3 hips;
     Matrix xf;
@@ -430,13 +423,9 @@ void ped_build(int i)
         if (v->getup >= 0) getup_pose(i, rot, &hips); else rag_pose(i, rot, &hips);
         xf = MatrixIdentity();
     } else {
-        if (p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used) {
-            xf = seat_xf(p, v);
-        } else {
-            float s = v->scale;
-            xf = MatrixMultiply(MatrixMultiply(MatrixScale(s, s, s), MatrixRotateY(p->yaw)),
-                                MatrixTranslate(p->pos.x, p->pos.y, p->pos.z));
-        }
+        float s = v->scale;
+        xf = MatrixMultiply(MatrixMultiply(MatrixScale(s, s, s), MatrixRotateY(p->yaw)),
+                            MatrixTranslate(p->pos.x, p->pos.y, p->pos.z));
         v->xf = xf;
         // Keep transforms and animation clocks at 60 Hz. Distant civilian
         // locomotion outside the shadow range can reuse its bone pose.
@@ -479,7 +468,7 @@ void peds_draw(int pass)
         float dist2 = d.x * d.x + d.z * d.z;
         if (dist2 > maxd * maxd) continue;
         if (!world_sphere_visible(p->pos, 3.0f)) continue;
-        if (p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used) v->xf = seat_xf(p, v);
+        if (p->state == PS_IN_CAR && p->car >= 0 && cars[p->car].used) continue;
         draw_char(body_mesh[p->body], v->xf, v->bones, p->pal);
         if (p->hair >= 0) draw_char(hair_mesh[p->hair], v->xf, v->bones, p->pal);
         if (p->weapon != W_FIST && p->state != PS_IN_CAR && gun_mesh[p->weapon].vaoId) {

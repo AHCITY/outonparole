@@ -402,6 +402,17 @@ void stash_restore(uint32_t mask)
     }
 }
 
+void jobs_reset(void)
+{
+    fare_reset();
+    fare_cd = 3;
+    sold_car = -1;
+    spray_cd = near_msg_cd = 0;
+    shop_open = false;
+    want[0] = want[1] = want[2] = -1;
+    stash_restore(0);
+}
+
 // ---- the lot
 
 void jobs_tick(const Input *in, float dt)

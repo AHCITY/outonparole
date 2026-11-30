@@ -13,5 +13,6 @@ unsigned missions_completed(void);
 void missions_restore(unsigned completed);
 uint32_t stash_mask(void);
 void stash_restore(uint32_t mask);
+void jobs_reset(void);
 
 #endif

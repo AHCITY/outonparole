@@ -207,8 +207,8 @@ static void sparks(Vector3 p, Vector3 dir, int n)
         Part *q = spawn(SP_SPARK, FX_SPARK);
         q->p = p;
         q->v = Vector3Scale(spread(dir, 0.7f), frand(3, 11));
-        q->life = q->max = frand(0.25f, 0.7f);
-        q->s0 = frand(0.05f, 0.1f); q->s1 = 0.02f;
+        q->life = q->max = frand(0.16f, 0.39f);
+        q->s0 = frand(0.026f, 0.065f); q->s1 = 0.009f;
         q->grav = 9; q->drag = 0.6f;
         q->c0 = (Vector4){ 5, 2.6f, 0.9f, 1 }; q->c1 = (Vector4){ 2, 0.4f, 0.05f, 0 };
         q->add = q->streak = q->bounce = true;

@@ -36,7 +36,6 @@ static float dxz(Vector3 a, Vector3 b) { return hypotf(a.x - b.x, a.z - b.z); }
 
 bool mission_owns_car(int ci) { return step > 0 && ci == mcar; }
 unsigned missions_completed(void) { return (unsigned)cur; }
-void missions_restore(unsigned completed) { cur = completed <= NMISSION ? (int)completed : NMISSION; }
 
 static bool in_mcar(void)
 {
@@ -50,6 +49,14 @@ static void cleanup(void)
     taken = went = was_hot = false;
     marker_set(SL_TARGET, (Vector3){ 0 }, -1);
     hud_objective("");
+}
+
+void missions_restore(unsigned completed)
+{
+    cleanup();
+    cur = completed <= NMISSION ? (int)completed : NMISSION;
+    step = qn = qi = 0;
+    marker_set(SL_START, (Vector3){0}, -1);
 }
 
 static void fail(const char *why)
