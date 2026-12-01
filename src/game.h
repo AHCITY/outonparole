@@ -308,6 +308,8 @@ void audio_set_paused(bool paused);
 extern int audio_volume;
 extern int vehicle_volume, effects_volume;
 extern int render_quality;
+extern bool show_fps;
+void display_toggle(void);
 void audio_service(void);
 void audio_render(float *out, int frames); // stereo interleaved, 44100 Hz; used live and by --record
 

@@ -45,6 +45,15 @@ for size in sizes:
             pixels.extend([*(channel // max(covered, 1) for channel in rgb), covered * 255 // 4])
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) +
            chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b""))
+    if output.suffix == ".c":
+        if size == 32:
+            output.write_text("#include \"game.h\"\nvoid game_icon(void) {\n"
+                              "static const unsigned char png[] = {" + ",".join(map(str, png)) + "};\n"
+                              'Image icon = LoadImageFromMemory(".png", png, sizeof png);\n'
+                              "if (icon.data) { SetWindowIcon(icon); UnloadImage(icon); }\n}\n")
+            break
+        continue
     directory.extend(struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(png), 6 + 16 * len(sizes) + len(payload)))
     payload.extend(png)
-output.write_bytes(directory + payload)
+if output.suffix != ".c":
+    output.write_bytes(directory + payload)

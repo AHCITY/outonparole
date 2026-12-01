@@ -1,5 +1,6 @@
 // the sound card, without miniaudio: the mixer in audio.c fills 44.1 kHz stereo float blocks, this just plays them
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 
 #define FR 1024
@@ -103,39 +104,64 @@ int out_open(fill_fn f)
 #else
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 static int (*snd_open)(void **, const char *, int, int);
 static int (*snd_params)(void *, int, int, unsigned, unsigned, int, unsigned);
 static long (*snd_writei)(void *, const void *, unsigned long);
 static int (*snd_recover)(void *, int, int);
+static int (*snd_close)(void *);
 static void *pcm;
+static void *lib;
+static pthread_t worker;
+static atomic_bool stopped;
+static bool running;
 
 static void *run(void *u)
 {
     float f[FR * 2];
     short s[FR * 2];
-    for (;;) {
+    while (!atomic_load(&stopped)) {
         fill(f, FR);
         for (int i = 0; i < FR * 2; i++) s[i] = f[i] > 1 ? 32767 : f[i] < -1 ? -32767 : (short)(f[i] * 32767);
-        long n = snd_writei(pcm, s, FR);
-        if (n < 0) snd_recover(pcm, (int)n, 1);
+        for (long offset = 0; offset < FR && !atomic_load(&stopped);) {
+            long n = snd_writei(pcm, s + 2*offset, FR - offset);
+            if (n > 0) offset += n;
+            else if (!n || snd_recover(pcm, (int)n, 1) < 0) return NULL;
+        }
     }
     return NULL;
 }
 
+void out_close(void)
+{
+    if (running) {
+        atomic_store(&stopped, true);
+        pthread_join(worker, NULL);
+        running = false;
+    }
+    if (pcm) { snd_close(pcm); pcm = NULL; }
+    if (lib) { dlclose(lib); lib = NULL; }
+}
+
 int out_open(fill_fn f)
 {
-    void *lib = dlopen("libasound.so.2", RTLD_LAZY);
-    pthread_t t;
+    lib = dlopen("libasound.so.2", RTLD_LAZY);
     fill = f;
     if (!lib) return 0;
     snd_open = dlsym(lib, "snd_pcm_open");
     snd_params = dlsym(lib, "snd_pcm_set_params");
     snd_writei = dlsym(lib, "snd_pcm_writei");
     snd_recover = dlsym(lib, "snd_pcm_recover");
-    if (!snd_open || !snd_params || !snd_writei || !snd_recover) return 0;
+    snd_close = dlsym(lib, "snd_pcm_close");
+    if (!snd_open || !snd_params || !snd_writei || !snd_recover || !snd_close) goto fail;
     // format 2 is S16_LE, access 3 is interleaved
-    if (snd_open(&pcm, "default", 0, 0) || snd_params(pcm, 2, 3, 2, 44100, 1, 100000)) return 0;
-    return !pthread_create(&t, NULL, run, NULL);
+    if (snd_open(&pcm, "default", 0, 0) || snd_params(pcm, 2, 3, 2, 44100, 1, 100000)) goto fail;
+    atomic_store(&stopped, false);
+    running = pthread_create(&worker, NULL, run, NULL) == 0;
+    if (running) return 1;
+fail:
+    out_close();
+    return 0;
 }
 #endif

@@ -357,7 +357,7 @@ static float lock_of(const Car *c, float v)
     float wb = fabsf(m->wheel_pos[0].z - m->wheel_pos[2].z);
     // a slide shouldn't bring back parking-speed steering lock
     float speed2 = dot2(c->vel, c->vel);
-    return fminf(0.88f, atanf(wb / (1.95f + speed2 / (1.24f * G * fmaxf(1.08f, tune[c->model].grip)))));
+    return fminf(0.88f, atanf(wb / (1.95f + speed2 / (1.02f * G * fmaxf(1.08f, tune[c->model].grip)))));
 }
 
 static float curve(float x) { return sinf(1.5f * atanf(1.8f * x)); }
@@ -433,9 +433,11 @@ static void step_car(int ci, float dt)
     float side_speed = dot2(c->vel, left_h(norm2(fwd)));
     float slide = player ? clampf((fabsf(side_speed) / fmaxf(speed, 3) - 0.08f) * 3, 0, 1) : 0;
     float delta = -x->steer_s * lock_of(c, fabsf(vlong_body));
+    bool sedan = player && c->model == CAR_SEDAN;
     if (vlong_body > (player ? 5 : 3) && !c->handbrake) {
         float beta = atan2f(side_speed, vlong_body);
-        delta += clampf(beta * (player ? 0.28f + 0.18f * slide : 0.55f), -0.22f, 0.22f);
+        float correction = player ? 0.27f + 0.24f * slide : 0.55f;
+        delta += clampf(beta * correction, -0.20f, 0.20f);
     }
     if (player && vlong_body < -0.5f) delta *= 0.88f;
     if (player) x->wheel_steer += (clampf(delta, -0.88f, 0.88f) - x->wheel_steer) * fminf(1, 24 * dt);
@@ -447,7 +449,8 @@ static void step_car(int ci, float dt)
     float vabs = fabsf(vlong_body);
     bool braking_now = false;
     float vm = tn->vmax * 1.05f;
-    if (reverse) fdrive = -(player ? 0.47f : 0.38f) * tn->accel * mass * brk * clampf(1 - vabs * vabs / 110, 0, 1);
+    if (reverse) fdrive = -(player ? 0.61f : 0.38f) * tn->accel * mass * brk *
+                          clampf(1 - vabs * vabs / (player ? 145 : 110), 0, 1);
     else if (thr > 0.05f && vlong_body > -shift_speed && (player || x->shift_s <= 0.1f)) {
         float f = tn->accel * mass * thr * clampf(1 - vlong_body * vlong_body / (vm * vm), 0, 1);
         float boost = 1 + 0.35f * (1 - x->gear / 4.0f);
@@ -529,7 +532,7 @@ static void step_car(int ci, float dt)
         Vector3 lh = left_h(fh);
         float vl = dot2(hv[w], fh), vs = dot2(hv[w], lh);
         float grip = player ? fmaxf(1.08f, tn->grip) : tn->grip;
-        float mu = grip * (front ? 1.05f : 1.0f);
+        float mu = grip * (front ? 1.05f : sedan && !c->handbrake ? 1.15f : 1.0f);
         float fmax = mu * Nw;
         Vector3 f2 = V(0, 0, 0);
         Vector3 rlow = V(rl.x, rl.y * 0.2f, rl.z);
@@ -542,7 +545,15 @@ static void step_car(int ci, float dt)
             x->slip[w] = vh > 3 ? 1.5f : 0;
         } else {
             float fx = 0;
-            if (!front) fx += fdrive * 0.5f;
+            if (!front) {
+                fx += fdrive * 0.5f;
+                // Reserve lateral grip when the driven axle is cornering.
+                if (player && !c->handbrake && speed > 3) {
+                    float turn = clampf(fabsf(vs) / fmaxf(speed * .13f, .8f), 0, 1);
+                    float drive_cap = fmax * Lerp(.96f, .68f, turn);
+                    fx = clampf(fx, -drive_cap, drive_cap);
+                }
+            }
             if (bforce > 0) {
                 float share = front ? 0.325f : 0.175f;
                 float fb = bforce * share;
@@ -595,10 +606,11 @@ static void step_car(int ci, float dt)
     (void)side_load;
     if (player && (ground[0] || ground[1]) && (ground[2] || ground[3])) {
         // let the tail swing with the handbrake and settle once it's released
-        float damp = c->handbrake ? 0.55f : Lerp(0.65f, 1.65f, clampf(speed / 14, 0, 1)) + 3.8f * slide;
+        float damp = c->handbrake ? 0.55f : Lerp(0.65f, 1.85f, clampf(speed / 14, 0, 1)) + 4.3f * slide;
         torque.y -= c->angvel.y * damp * mass;
         if (!c->handbrake)
-            force = Vector3Subtract(force, Vector3Scale(left_h(norm2(fwd)), mass * side_speed * (0.6f + slide * 1.65f)));
+            force = Vector3Subtract(force, Vector3Scale(left_h(norm2(fwd)), mass * side_speed *
+                                    (0.75f + slide * (sedan ? 3.1f : 2.5f))));
     }
     c->skid += (clampf(maxskid, 0, 1) - c->skid) * fminf(1, 14 * dt);
 
@@ -1762,12 +1774,13 @@ static void headlight(const Car *c, float reach, float radius, float k)
 {
     Matrix body = body_matrix(c, car_matrix(c));
     const CarModel *m = &car_models[c->model];
-    Vector3 color = V(2.2f * k, 1.78f * k, 1.24f * k);
+    Vector3 color = V(3.4f * k, 2.65f * k, 1.75f * k);
+    Vector3 dir = Vector3Normalize(Vector3Subtract(Vector3Transform(V(0, -0.18f, 1), body),
+                                                   Vector3Transform(V(0, 0, 0), body)));
     for (int i = 0; i < 2; i++) {
         Vector3 at = m->lamp[i];
-        at.z += reach;
-        at.y += 0.38f;
-        light_add(Vector3Transform(at, body), color, radius);
+        at.z += 0.05f;
+        light_beam(Vector3Transform(at, body), dir, color, radius + reach);
     }
 }
 
@@ -1835,11 +1848,15 @@ void cars_draw(int pass)
         Color tint = c->paint;
         if (c->model == CAR_COP || c->model == CAR_TAXI) tint = c->ai == AI_WRECK ? (Color){ 40, 38, 36, 255 } : WHITE;
         tint.a = (unsigned char)flags;
+#ifdef CAR_TEST
         if (getenv("CAR_T")) tint = (Color){ 200, 200, 200, 0 };
         if (getenv("CAR_BS")) M = MatrixMultiply(MatrixScale(atof(getenv("CAR_BS")), atof(getenv("CAR_BS")), atof(getenv("CAR_BS"))), M);
         if (getenv("CAR_SKIP") && i == atoi(getenv("CAR_SKIP"))) continue;
         if (getenv("CAR_ONLY") && i != atoi(getenv("CAR_ONLY"))) continue;
         if (!getenv("CAR_NOBODY")) draw_mesh(m->body, body_matrix(c, M), tint, MAT_CAR);
+#else
+        draw_mesh(m->body, body_matrix(c, M), tint, MAT_CAR);
+#endif
         Color wt = c->ai == AI_WRECK ? (Color){ 60, 60, 60, 255 } : WHITE;
         wt.a = 0;
         for (int w = 0; w < 4; w++) {
@@ -1850,7 +1867,10 @@ void cars_draw(int pass)
             Matrix yaw = MatrixRotateY(steer + (left ? 0 : PI));
             Matrix t = MatrixTranslate(m->wheel_pos[w].x, m->wheel_r + c->wheel_comp[w], m->wheel_pos[w].z);
             Matrix W = MatrixMultiply(MatrixMultiply(MatrixMultiply(spin, yaw), t), M);
-            if (!getenv("CAR_NOWHEEL")) draw_mesh(m->wheel, W, wt, MAT_CAR);
+#ifdef CAR_TEST
+            if (getenv("CAR_NOWHEEL")) continue;
+#endif
+            draw_mesh(m->wheel, W, wt, MAT_CAR);
         }
     }
 }

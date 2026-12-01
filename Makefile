@@ -9,7 +9,7 @@ LDLIBS  := /opt/homebrew/lib/libraylib.a -framework OpenGL -framework Cocoa -fra
 SRC := $(wildcard src/*.c)
 HEADERS := $(wildcard src/*.h)
 
-GEN := build/assets.c build/sfx.c
+GEN := build/assets.c build/sfx.c build/game_icon.c
 
 outonparole: $(SRC) $(HEADERS) $(GEN)
 	$(CC) $(CFLAGS) $(SRC) $(GEN) -o $@ $(LDLIBS)
@@ -91,6 +91,10 @@ build/win/%.o: build/%.c
 	$(WINCC) $(WINFLAGS) -c $< -o $@
 
 build/oop.ico: assets/icon.svg tools/icon.py
+	@mkdir -p build
+	"$(PYTHON)" tools/icon.py $< $@
+
+build/game_icon.c: assets/icon.svg tools/icon.py
 	@mkdir -p build
 	"$(PYTHON)" tools/icon.py $< $@
 

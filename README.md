@@ -12,7 +12,7 @@ Download the executable for your system from [GitHub Releases](https://github.co
 
 Choose **New Game** to start at the police station. To create a checkpoint, use **Pause → Save Game**. **Continue** restores saved progress and applies any outstanding hospital or arrest recovery. Graphics and audio settings are saved separately.
 
-Look for the garage icon near the police station. Stop nearby and press **G**, then use the arrows and **Enter** to store or retrieve a car. The two slots retain vehicle condition, paint, and headlight setting between sessions. Click the garage icon on the full map for directions.
+Look for the garage icon near the police station. Stop nearby and press **G**, then use the arrows and **Enter** to store or retrieve a car. Each save has its own two slots, including vehicle condition, paint, and headlight setting. Double-click the garage icon on the full map for directions.
 
 A full in-game day takes about seven minutes of active play. All graphics presets render at native resolution. Lower presets reduce shadow, lighting, and effects work.
 
@@ -29,7 +29,7 @@ A full in-game day takes about seven minutes of active play. All graphics preset
 | M, Esc or P, F11 | Hold to view the map, pause, fullscreen |
 | F2 | Open the optional sandbox cheat prompt |
 
-Open **Map** from the pause menu to zoom with the wheel, pan with the middle mouse button, and set or clear a road waypoint with left or right click. The game also supports a gamepad.
+Open **Map** from the pause menu. Drag with the left mouse button to pan, scroll to zoom, double-click to set a waypoint, and right-click to clear it. Enable **Show FPS** under Settings to display a live frame-rate counter. The game also supports a gamepad.
 
 ## Screenshots
 
@@ -46,4 +46,4 @@ Original game and engine by [shaydex-codes](https://github.com/shaydex-codes/out
 - comrade1280 created the [Generic Passenger Car Pack](https://sketchfab.com/3d-models/20f9af9b8a404d5cb022ac6fe87f21f5). The original project simplified and recolored the cars. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - kazuma created the police helicopter model via Poly Pizza (CC0).
 - Sound effects come from Kenney and OpenGameArt contributors Tabasco (Vincent Sevedge), kurt, rubberduck, StarNinjas, Joth, TinyWorlds, Till Behrend, Nocturnal_Vanguard, and WuxiaScrub (CC0). Engines, sirens, and ambience are synthesized.
-- The game icon adapts the [Tabler car icon](https://github.com/tabler/tabler-icons/blob/main/icons/outline/car.svg). [MIT license](assets/LICENSE-Tabler.txt)
+- The v2.0 release icon adapts the [Tabler car icon](https://github.com/tabler/tabler-icons/blob/main/icons/outline/car.svg). [MIT license](assets/LICENSE-Tabler.txt)

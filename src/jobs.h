@@ -15,6 +15,8 @@ uint32_t stash_mask(void);
 void stash_restore(uint32_t mask);
 void jobs_reset(void);
 void garage_init(const char *path, uint32_t seed);
+void garage_restore(const uint32_t data[6]);
+void garage_snapshot(uint32_t data[6]);
 bool garage_tick(const Input *in);
 bool garage_open(void);
 int garage_view(int *row, bool *listing, Color paints[2], char entries[2][32]);

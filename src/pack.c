@@ -92,13 +92,21 @@ static Mesh rd_mesh(Rd *r, CarModel *car)
     if (car) {
         Vector3 lamps[2] = {0};
         int count[2] = {0};
+        int model = car - car_models;
         for (int i = 0; i < n; i++) {
             const float *p = m.vertices + i * 3;
             unsigned char *c = m.colors + i * 4;
             // Some source meshes bake the original cyan paint into trim and
             // optic edges that were excluded from the body paint mask.
-            if (((c[3] == CM_PLAIN && p[1] > 0.35f) || c[3] == CM_HEAD) &&
-                c[1] > c[0] + 27 && c[2] > c[0] + 27) {
+            bool cyan = c[1] > c[0] + 27 && c[2] > c[0] + 27;
+            bool gold = c[0] > 75 && c[1] > 62 && c[0] > c[2] + 35 && c[1] > c[2] + 27;
+            // Sedan/hatch body paint can survive as warm-colored triangles
+            // beside the bumper and grille. Keep the grille and dark trim.
+            if (c[3] == CM_PLAIN && gold && (model == CAR_SEDAN || model == CAR_HATCH) &&
+                (p[1] < .48f || fabsf(p[2]) > car->size.z * .39f)) {
+                unsigned char shade = (unsigned char)((c[0] + 2 * c[1] + c[2]) / 4);
+                c[0] = c[1] = c[2] = shade;
+            } else if (((c[3] == CM_PLAIN && p[1] > 0.19f) || c[3] == CM_HEAD) && cyan) {
                 unsigned char shade = (unsigned char)((c[0] * 2 + c[1] + c[2]) / 5);
                 c[0] = c[1] = c[2] = shade;
             }

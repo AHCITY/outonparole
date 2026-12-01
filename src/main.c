@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+void game_icon(void);
 int mode = MODE_PLAY;
 bool audio_offline;
 float game_s;
@@ -17,9 +18,22 @@ uint64_t ticks;
 static uint32_t rng = 0x9e3779b9;
 static float mode_s;
 static const char *checkpoint_path;
+static const char *display_config;
+static int window_w, window_h;
 static uint32_t checkpoint_seed;
 static int recovery_cash;
 bool continue_available, hud_visible = true;
+
+void display_toggle(void)
+{
+    if (!IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) && !IsWindowMaximized()) {
+        window_w = GetScreenWidth();
+        window_h = GetScreenHeight();
+    }
+    ToggleBorderlessWindowed();
+    if (display_config) settings_write(display_config, window_w, window_h,
+                                       IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE));
+}
 
 uint32_t rnd(void)
 {
@@ -198,7 +212,9 @@ void cheat_apply(const char *code)
     static float spawn_s = -10;
     Ped *p = &peds[PLAYER];
     Car *c = p->car >= 0 ? &cars[p->car] : NULL;
-    if (!strcmp(code, "CAR") && !c && spawned < 4 && game_s >= spawn_s + 4) {
+    int model = !strcmp(code, "PICKUP") ? CAR_PICKUP : !strcmp(code, "SEDAN") ? CAR_SEDAN :
+                !strcmp(code, "CAR") ? CAR_COMPACT : -1;
+    if (model >= 0 && !c && spawned < 4 && game_s >= spawn_s + 4) {
         Vector3 d = {sinf(p->yaw), 0, cosf(p->yaw)};
         Vector3 at = Vector3Add(p->pos, Vector3Scale(d, 5));
         int lane = nearest_lane(at, 18);
@@ -207,7 +223,9 @@ void cheat_apply(const char *code)
             Vector3 f = Vector3Normalize(Vector3Subtract(l->b, l->a));
             float along = Clamp(Vector3DotProduct(Vector3Subtract(at, l->a), f), 0, l->len);
             at = Vector3Add(l->a, Vector3Scale(f, along));
-            if (Vector3DistanceSqr(at, p->pos) > 9 && car_spawn(CAR_COMPACT, at, atan2f(f.x, f.z), AI_PARKED) >= 0) {
+            float yaw = atan2f(f.x, f.z);
+            if (Vector3DistanceSqr(at, p->pos) > 9 && car_parking_clear(at, yaw, model) &&
+                car_spawn(model, at, yaw, AI_PARKED) >= 0) {
                 spawned++; spawn_s = game_s;
             }
         }
@@ -218,6 +236,10 @@ void cheat_apply(const char *code)
         c->pos.y = fmaxf(c->pos.y, ground_y(c->pos.x, c->pos.z) + 0.5f);
         c->vel = c->angvel = (Vector3){0};
     } else if (!strcmp(code, "DAY")) day_hours = day_hours < 20 && day_hours >= 6 ? 23 : 13;
+    else if (!strcmp(code, "NOON")) day_hours = 12;
+    else if (!strcmp(code, "SUNSET")) day_hours = 18.8f;
+    else if (c && c->model < CAR_COP && !strcmp(code, "PAINT"))
+        c->paint = (Color){70 + rnd()%156, 70 + rnd()%156, 70 + rnd()%156, 255};
     else if (!strcmp(code, "HUD")) hud_visible = !hud_visible;
 }
 
@@ -331,7 +353,7 @@ int main(int argc, char **argv)
     const char *progress = NULL;
     float seconds = 0, hours = 17.5f;
     int w = 1600, h = 900;
-    bool fast = false, hidden = false, start_play = false;
+    bool fast = false, hidden = false, start_play = false, explicit_size = false;
     int preset = -1;
 
     for (int i = 1; i < argc; i++) {
@@ -343,7 +365,11 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--save-file") && *v) { progress = v; i++; }
         else if (!strcmp(a, "--record")) { record = v; i++; }
         else if (!strcmp(a, "--seconds")) { seconds = (float)atof(v); i++; }
-        else if (!strcmp(a, "--size")) { sscanf(v, "%dx%d", &w, &h); i++; }
+        else if (!strcmp(a, "--size")) {
+            if (sscanf(v, "%dx%d", &w, &h) != 2 || w < 1 || h < 1 || w > 7680 || h > 4320) return 1;
+            explicit_size = true;
+            i++;
+        }
         else if (!strcmp(a, "--hours")) { hours = (float)atof(v); i++; }
         else if (!strcmp(a, "--shots")) { shot_dir = v; i++; }
         else if (!strcmp(a, "--debug")) { debug_parse(v); i++; }
@@ -355,11 +381,17 @@ int main(int argc, char **argv)
     }
     bool offscreen = record || script || replay;
     char progress_path[640];
-    if (!offscreen && seed == 1 && !progress && save_path_default(progress_path, sizeof progress_path))
-        progress = progress_path;
+    const char *config = !offscreen && !hidden && save_path_default(progress_path, sizeof progress_path) ? progress_path : NULL;
+    if (config && seed == 1 && !progress) progress = progress_path;
     checkpoint_path = progress;
     checkpoint_seed = seed;
-    bool have_settings = progress && settings_load(progress);
+    int saved_w = w, saved_h = h;
+    bool fullscreen = false;
+    bool have_settings = config && settings_load(config, true, &saved_w, &saved_h, &fullscreen);
+    if (!explicit_size) { w = saved_w; h = saved_h; }
+    window_w = w;
+    window_h = h;
+    display_config = config;
     if (preset >= 0) render_quality = preset;
     int pending_outcome = 0, pending_balance = 0;
     continue_available = progress && (save_exists(progress, seed) ||
@@ -374,6 +406,9 @@ int main(int argc, char **argv)
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(offscreen ? 960 : w, offscreen ? 540 : h, "Out on Parole");
     if (!IsWindowReady()) return 1;
+    game_icon();
+    SetWindowMinSize(480, 270);
+    if (fullscreen) ToggleBorderlessWindowed();
     SetExitKey(KEY_NULL);
 
     rng = seed * 2654435761u + 1;
@@ -424,6 +459,7 @@ int main(int argc, char **argv)
     int paused_from = MODE_PLAY;
     bool captured = false, logged_pause = false;
     uint16_t blocked = 0;
+    double settings_check = GetTime();
     if (!offscreen && !start_play && !(hidden && seconds > 0)) mode = MODE_TITLE;
     hud_menu_reset();
     while (!WindowShouldClose()) {
@@ -473,6 +509,7 @@ int main(int argc, char **argv)
                 day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
                 missions_restore(0);
                 jobs_reset();
+                save_new_session();
                 hud_navigation_reset();
                 gear_restore(initial_gear, initial_weapon);
                 if (action == MENU_CONTINUE && progress) {
@@ -544,7 +581,16 @@ int main(int argc, char **argv)
             blocked = read_input(0).held & (BTN_FIRE | BTN_AIM | BTN_ENTER | BTN_JUMP | BTN_PAUSE);
         audio_service();
         if (seconds > 0 && game_s >= seconds) break;
-        if (focused && IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+        if (focused && IsKeyPressed(KEY_F11)) display_toggle();
+        fullscreen = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
+        if (!fullscreen && !IsWindowMaximized() && !IsWindowMinimized()) {
+            window_w = GetScreenWidth();
+            window_h = GetScreenHeight();
+        }
+        if (config && GetTime() >= settings_check) {
+            settings_write(config, window_w, window_h, fullscreen);
+            settings_check = GetTime() + 0.65;
+        }
 
         BeginDrawing();
         render_frame(GetScreenWidth(), GetScreenHeight());
@@ -555,7 +601,7 @@ int main(int argc, char **argv)
 
     if (record) rec_close(&rec);
     if (inputs) fclose(inputs);
-    if (!offscreen && progress) settings_write(progress);
+    if (config) settings_write(config, window_w, window_h, fullscreen);
     free(cues);
     audio_close();
     if (rt.id) UnloadRenderTexture(rt);

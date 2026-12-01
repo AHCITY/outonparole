@@ -937,6 +937,8 @@ static void cyl(int part, float x, float y0, float z, float y1, float r, int n, 
 
 static Vector3 lamp_pos[2048];
 static int nlamp;
+static struct {Vector3 p, dir; int group;} signal_glows[768];
+static int nsignal_glows;
 
 static void add_lamp(Vector3 p) { if (nlamp < 2048) lamp_pos[nlamp++] = p; }
 
@@ -985,11 +987,19 @@ static void signal_head(Vector3 p, int side, int group)
     float w = 0.2f, d = 0.18f, h = 0.55f;
     bool zface = side < 2;
     float hx = zface ? w : d, hz = zface ? d : w;
+    Vector3 dir = {side == 2 ? -1 : side == 3, 0, side == 0 ? -1 : side == 1};
+    if (nsignal_glows < (int)(sizeof signal_glows / sizeof *signal_glows)) {
+        int i = nsignal_glows++;
+        signal_glows[i].p = Vector3Add(p, Vector3Scale(dir, 0.25f));
+        signal_glows[i].dir = dir;
+        signal_glows[i].group = group;
+    }
     sbox(p.x - hx, p.y - h, p.z - hz, p.x + hx, p.y + h, p.z + hz, M_BLACK, M_BLACK);
     for (int k = 0; k < 3; k++) {
         float y = p.y + 0.34f - k * 0.34f;
         Mat lm = mf(M(L_PLAIN, 0xffffff), F_SIGNAL, (float)(group * 4 + k));
-        float off = 0.01f;
+        // Keep the lenses separated from the opaque housing at long distances.
+        float off = 0.055f;
         switch (side) {
         case 0: quadv(GEO_SOLID, V3(p.x + 0.13f, y - 0.13f, p.z - hz - off), V3(-0.26f, 0, 0), V3(0, 0.26f, 0), 0, 0, 1, 1, lm); break;
         case 1: quadv(GEO_SOLID, V3(p.x - 0.13f, y - 0.13f, p.z + hz + off), V3(0.26f, 0, 0), V3(0, 0.26f, 0), 0, 0, 1, 1, lm); break;
@@ -1412,13 +1422,14 @@ static void build_signals(int i, int j)
         tube(GEO_SOLID, V3(P.x, SWY, P.z), V3(P.x, top, P.z), 0.13f, 0.09f, 8, M_STEEL, 1, 3);
         add_box(P.x - 0.18f, 0, P.z - 0.18f, P.x + 0.18f, 2, P.z + 0.18f);
         int nl = hwr > 7 ? 2 : 1;
-        Vector3 tipc = Vector3Add(along, Vector3Scale(r, 1.75f + 3.5f * (nl - 1)));
-        tube(GEO_SOLID, V3(P.x, top - 0.1f, P.z), V3(tipc.x, top, tipc.z), 0.08f, 0.05f, 6, M_STEEL, 1, 2);
+        // The curb is on +r. The head at 1.75 m is the farthest from the pole.
+        Vector3 tipc = Vector3Add(along, Vector3Scale(r, 1.63f));
+        tube(GEO_SOLID, V3(P.x, top, P.z), V3(tipc.x, top, tipc.z), 0.13f, 0.085f, 8, M_STEEL, 1, 2);
         int face = alongx ? (dx[d] > 0 ? 2 : 3) : (dz[d] > 0 ? 0 : 1);
         for (int k = 0; k < nl; k++) {
             Vector3 hp = Vector3Add(along, Vector3Scale(r, 1.75f + 3.5f * k));
             signal_head(V3(hp.x, top - 0.75f, hp.z), face, group);
-            tube(GEO_SOLID, V3(hp.x, top - 0.1f, hp.z), V3(hp.x, top - 0.2f, hp.z), 0.04f, 0.04f, 5, M_STEEL, 1, 1);
+            tube(GEO_SOLID, V3(hp.x, top, hp.z), V3(hp.x, top - 0.24f, hp.z), 0.07f, 0.07f, 6, M_STEEL, 1, 1);
         }
     }
 }
@@ -2577,6 +2588,22 @@ void world_tick(float dt)
 
 int light_state(int light) { return light < 0 || light >= 256 ? 0 : sig_state[light]; }
 
+void world_signal_glows(Vector3 eye)
+{
+    static const Vector3 colors[] = {{.15f, 1, .42f}, {1, .55f, .10f}, {1, .10f, .04f}};
+    for (int i = 0; i < nsignal_glows; i++) {
+        Vector3 p = signal_glows[i].p;
+        Vector3 d = Vector3Subtract(eye, p);
+        float d2 = Vector3LengthSqr(d);
+        float front = Vector3DotProduct(d, signal_glows[i].dir);
+        if (d2 > 92*92 || front <= 0) continue;
+        int state = light_state(signal_glows[i].group);
+        p.y += (state - 1) * .34f;
+        fx_lamp_glow(p, colors[state], .28f, (.12f + r_night * .24f) *
+                     Clamp(front / sqrtf(fmaxf(d2, .01f)), 0, 1) * (1 - sm(60, 92, sqrtf(d2))));
+    }
+}
+
 bool walk_light_ok(int light)
 {
     if (light < 0 || light >= 256) return true;
@@ -2585,6 +2612,11 @@ bool walk_light_ok(int light)
 
 void world_frame(void)
 {
+    static uint8_t uploaded[256];
+    static bool ready;
+    if (ready && !memcmp(uploaded, sig_state, sizeof uploaded)) return;
+    ready = true;
+    memcpy(uploaded, sig_state, sizeof uploaded);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, sig_tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RED, GL_UNSIGNED_BYTE, sig_state);

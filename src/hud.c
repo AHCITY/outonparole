@@ -924,13 +924,18 @@ static void end_card(int w, int h, float S)
 enum { MENU_ROOT, MENU_SETTINGS, MENU_CONTROLS, MENU_CREDITS, MENU_MAP, MENU_CHEAT };
 static int menu_page, menu_row, map_back;
 static float map_zoom = 1;
+static float map_zoom_goal = 1;
 static Vector3 map_pan;
+static Vector2 map_press, map_click;
+static bool map_drag, map_pressed;
+static double map_clicked;
+bool show_fps;
 static char cheat_code[12];
 static int cheat_len;
 static const char *const title_rows[] = { "Continue", "New game", "Settings", "Controls", "Credits", "Quit game" };
 static const char *const pause_rows[] = { "Resume", "Save game", "Map", "Settings", "Controls", "Return to main menu" };
 static const char *const setting_rows[] = { "Graphics", "Master volume", "Vehicle volume", "Sound effects",
-                                            "Camera distance", "Display", "Map", "Back" };
+                                            "Camera distance", "Display", "Show FPS", "Map", "Back" };
 static int *const volumes[] = { &audio_volume, &vehicle_volume, &effects_volume };
 
 static Rectangle map_area(int w, int h)
@@ -947,7 +952,7 @@ static float menu_scale(int w, int h)
 static Rectangle menu_item(int w, int h, int row)
 {
     float s = menu_scale(w, h);
-    return (Rectangle){ 34*s, h * 0.375f + row * 34*s, 326*s, 30*s };
+    return (Rectangle){ 34*s, h * 0.375f + row * 32*s, 326*s, 29*s };
 }
 
 void hud_menu_reset(void) { menu_page = MENU_ROOT; menu_row = mode == MODE_TITLE && !continue_available; }
@@ -964,8 +969,10 @@ static void open_map(void)
 {
     map_back = menu_page;
     menu_page = MENU_MAP;
-    map_zoom = 1;
-    map_pan = (Vector3){0};
+    map_zoom = map_zoom_goal = 1.6f;
+    map_pan = map_player();
+    map_drag = map_pressed = false;
+    map_clicked = -1;
 }
 
 static void map_input(int w, int h)
@@ -973,15 +980,40 @@ static void map_input(int w, int h)
     Rectangle r = map_area(w, h);
     Vector2 m = GetMousePosition();
     bool inside = CheckCollisionPointRec(m, r);
-    float zoom = GetMouseWheelMove() + IsKeyPressed(KEY_EQUAL) - IsKeyPressed(KEY_MINUS);
-    map_zoom = Clamp(map_zoom * powf(1.25f, zoom), 1, 4);
-    float scale = r.width * map_zoom / MAP_M, range = MAP_M * (1 - 1 / map_zoom) * .5f;
-    Vector2 pan = IsMouseButtonDown(MOUSE_BUTTON_MIDDLE) ? GetMouseDelta() : (Vector2){0};
+    float zoom = (inside ? GetMouseWheelMove() : 0) + IsKeyPressed(KEY_EQUAL) - IsKeyPressed(KEY_MINUS);
+    map_zoom_goal = Clamp(map_zoom_goal * powf(1.25f, zoom), 1, 4);
+    float old_zoom = map_zoom;
+    map_zoom = Lerp(map_zoom, map_zoom_goal, 1 - expf(-18 * GetFrameTime()));
+    float scale = r.width * map_zoom / MAP_M;
+    Vector2 offset = {m.x - w * .5f, m.y - h * .5f};
+    if (inside) {
+        float change = (1 - map_zoom / old_zoom) / scale;
+        map_pan.x += change * offset.x;
+        map_pan.z += change * offset.y;
+    }
+    if (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        map_pressed = true;
+        map_drag = false;
+        map_press = m;
+    }
+    if (map_pressed && Vector2DistanceSqr(m, map_press) > 16) map_drag = true;
+    Vector2 pan = map_pressed && map_drag && IsMouseButtonDown(MOUSE_BUTTON_LEFT) ? GetMouseDelta() : (Vector2){0};
     pan.x += (IsKeyDown(KEY_LEFT) - IsKeyDown(KEY_RIGHT)) * GetFrameTime() * 340;
     pan.y += (IsKeyDown(KEY_UP) - IsKeyDown(KEY_DOWN)) * GetFrameTime() * 340;
+    float range = MAP_M * (0.5f - 0.28f / map_zoom);
     map_pan.x = Clamp(map_pan.x + pan.x / scale, -range, range);
     map_pan.z = Clamp(map_pan.z + pan.y / scale, -range, range);
-    if (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    bool double_click = false;
+    if (map_pressed && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        double now = GetTime();
+        if (!map_drag && inside) {
+            double_click = now - map_clicked < .35 && Vector2DistanceSqr(m, map_click) < 64;
+            map_clicked = double_click ? -1 : now;
+            map_click = m;
+        }
+        map_pressed = false;
+    }
+    if (double_click) {
         Vector3 at = {map_pan.x - (m.x - w * .5f) / scale, 0, map_pan.z - (m.y - h * .5f) / scale};
         if (Vector2Distance(m, (Vector2){w*.5f-(garage_pos.x-map_pan.x)*scale,
                                         h*.5f-(garage_pos.z-map_pan.z)*scale}) < 13)
@@ -1028,7 +1060,7 @@ int hud_menu_update(int w, int h)
         else if (mode == MODE_PAUSE) return MENU_PLAY;
         return MENU_NONE;
     }
-    int count = menu_page == MENU_ROOT ? 6 : menu_page == MENU_SETTINGS ? 8 : 1;
+    int count = menu_page == MENU_ROOT ? 6 : menu_page == MENU_SETTINGS ? 9 : 1;
     if (IsKeyPressed(KEY_UP) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_UP)))
         menu_row = (menu_row + count - 1) % count;
     if (IsKeyPressed(KEY_DOWN) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)))
@@ -1048,7 +1080,7 @@ int hud_menu_update(int w, int h)
     }
     bool choose = click || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) ||
         (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
-    if (menu_page == MENU_SETTINGS && menu_row < 6) {
+    if (menu_page == MENU_SETTINGS && menu_row < 7) {
         int change = 0;
         if (IsKeyPressed(KEY_LEFT) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_LEFT))) change = -1;
         if (IsKeyPressed(KEY_RIGHT) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))) change = 1;
@@ -1057,13 +1089,14 @@ int hud_menu_update(int w, int h)
             if (menu_row == 0) render_quality = (render_quality + change + 3) % 3;
             else if (menu_row <= 3) *volumes[menu_row - 1] = (int)Clamp(*volumes[menu_row - 1] + change, 0, 10);
             else if (menu_row == 4) camera_distance_mode = (camera_distance_mode + change + 3) % 3;
-            else ToggleBorderlessWindowed();
+            else if (menu_row == 5) display_toggle();
+            else show_fps = !show_fps;
         }
         return MENU_NONE;
     }
     if (!choose) return MENU_NONE;
     if (menu_page != MENU_ROOT) {
-        if (menu_page == MENU_SETTINGS && menu_row == 6 && mode == MODE_PAUSE) open_map();
+        if (menu_page == MENU_SETTINGS && menu_row == 7 && mode == MODE_PAUSE) open_map();
         else hud_menu_reset();
         return MENU_NONE;
     }
@@ -1101,10 +1134,11 @@ static void menu_screen(int w, int h)
     DrawRectangle((int)x, (int)(h * 0.34f), (int)(58*s), (int)fmaxf(1, 3*s), ACCENT);
 
     const char *const *rows = menu_page == MENU_SETTINGS ? setting_rows : main_menu ? title_rows : pause_rows;
-    int count = menu_page == MENU_ROOT ? 6 : menu_page == MENU_SETTINGS ? 8 : 1;
+    int count = menu_page == MENU_ROOT ? 6 : menu_page == MENU_SETTINGS ? 9 : 1;
     if (menu_page == MENU_CHEAT) {
         text(cheat_len ? cheat_code : "_", x, h * .43f, 25*s, ACCENT, 0);
-        text("CAR / REPAIR / UPRIGHT / DAY / HUD", x, h * .55f, 12*s, INK, 0);
+        text("CAR / SEDAN / PICKUP / REPAIR / UPRIGHT", x, h * .54f, 11*s, INK, 0);
+        text("DAY / NOON / SUNSET / HUD / PAINT", x, h * .59f, 11*s, INK, 0);
         text("Enter to apply  /  Esc to cancel", x, h * .66f, 12*s, DIM, 0);
         return;
     }
@@ -1139,13 +1173,13 @@ static void menu_screen(int w, int h)
         Color ink = menu_page == MENU_ROOT && main_menu && i == 0 && !continue_available ?
                     alpha(DIM, .52f) : selected ? INK : DIM;
         text(menu_page >= MENU_CONTROLS ? "Back" : rows[i], box.x + 12*s, box.y + 8*s, 15*s, ink, 0);
-        if (menu_page == MENU_SETTINGS && i < 7) {
+        if (menu_page == MENU_SETTINGS && i < 8) {
             static const char *const distances[] = { "Near", "Normal", "Far" };
             static const char *const quality[] = { "Low", "Medium", "High" };
             char percent[12];
             const char *value = i == 0 ? quality[render_quality] : i == 4 ? distances[camera_distance_mode] :
                 i == 5 ? (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? "Fullscreen" : "Windowed") :
-                i == 6 ? (main_menu ? "In game" : ">") : percent;
+                i == 6 ? (show_fps ? "On" : "Off") : i == 7 ? (main_menu ? "In game" : ">") : percent;
             if (i >= 1 && i <= 3) snprintf(percent, sizeof percent, "%d%%", *volumes[i - 1] * 10);
             text(value, box.x + box.width - 10*s, box.y + 11*s, 12*s, ACCENT, 2);
         }
@@ -1218,7 +1252,7 @@ static void full_map(int w, int h, float S)
     DrawRectangleLinesEx(r, 2 * S, alpha(INK, 0.5f));
     text("MAP", r.x, r.y - 30 * S, 20 * S, INK, 0);
     text(district(pp), r.x + r.width, r.y - 28 * S, 17 * S, DIM, 2);
-    if (interactive) text("Wheel zoom / Middle drag / Click waypoint / Right click clear / Esc back",
+    if (interactive) text("Wheel zoom / Drag map / Double-click waypoint / Right click clear / Esc back",
                           w * .5f, r.y + r.height + 12*S, fminf(13*S, w/480.0f), DIM, 1);
 }
 
@@ -1252,6 +1286,19 @@ void hud_draw(int w, int h)
         if (map_held && mode == MODE_PLAY) full_map(w, h, S);
         else garage_panel(w, h, S);
         if (mode == MODE_DEAD || mode == MODE_BUSTED) end_card(w, h, S);
+    }
+    if (show_fps) {
+        static double since;
+        static unsigned frames;
+        static char label[20];
+        double now = GetTime();
+        frames++;
+        if (now - since >= 0.5) {
+            if (since) snprintf(label, sizeof label, "%d FPS", (int)(frames / (now - since) + .5));
+            since = now;
+            frames = 0;
+        }
+        text(label, 16*S, 12*S, 13*S, INK, 0);
     }
     EndBlendMode();
     rlEnableBackfaceCulling();

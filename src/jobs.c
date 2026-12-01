@@ -138,16 +138,18 @@ static const char *const model_name[CAR_MODELS] = { "SEDAN", "COMPACT", "HATCH",
 
 static uint32_t garage_data[6], garage_seed;
 static const char *garage_path;
-static bool garage_ok, at_garage, garage_menu, garage_list;
+static bool at_garage, garage_menu, garage_list;
 static int garage_row;
 
 void garage_init(const char *path, uint32_t seed)
 {
     garage_path = path;
     garage_seed = seed;
-    garage_ok = path && garage_read(path, seed, garage_data);
     marker_set(14, garage_pos, MK_GARAGE);
 }
+
+void garage_restore(const uint32_t data[6]) { memcpy(garage_data, data, sizeof garage_data); }
+void garage_snapshot(uint32_t data[6]) { memcpy(data, garage_data, sizeof garage_data); }
 
 bool garage_open(void) { return garage_menu; }
 
@@ -171,7 +173,7 @@ int garage_view(int *row, bool *listing, Color paints[2], char entries[2][32])
 
 static bool garage_commit(const uint32_t data[6])
 {
-    if (!garage_ok || !garage_write(garage_path, garage_seed, data)) {
+    if (!garage_write(garage_path, garage_seed, data)) {
         hud_msg("Garage storage unavailable", 3);
         return false;
     }
@@ -287,6 +289,7 @@ static bool in_want(int model)
 
 static void export_tick(float dt)
 {
+    static float until, check;
     if (want[0] < 0) new_list();
     near_msg_cd -= dt;
     Vector3 g = export_pos();
@@ -296,6 +299,17 @@ static void export_tick(float dt)
     }
     int ci;
     if (!driving(&ci) || sold_car >= 0 || dxz(cars[ci].pos, g) > 7) return;
+    if (game_s >= check) {
+        check = game_s + 1;
+        int wait = export_cooldown(garage_path, false);
+        if (garage_path) until = game_s + wait;
+    }
+    if (until > game_s) {
+        char message[32];
+        snprintf(message, sizeof message, "Docks reopen in %d S", (int)ceilf(until - game_s));
+        hud_objective(message);
+        return;
+    }
     if (near_msg_cd <= 0) {
         near_msg_cd = 6;
         char m[56];
@@ -303,6 +317,8 @@ static void export_tick(float dt)
         hud_msg(m, 4);
     }
     if (mission_owns_car(ci) || !in_want(cars[ci].model) || fabsf(car_speed(&cars[ci])) > 2.5f) return;
+    if (garage_path && export_cooldown(garage_path, true) < 0) { hud_msg("Cannot record sale", 3); return; }
+    until = game_s + 45;
     int pay = (int)(export_pay[cars[ci].model] * (0.35f + 0.65f * Clamp(cars[ci].health / 1000, 0, 1)));
     char m[56];
     cash += pay;
@@ -560,8 +576,8 @@ void jobs_tick(const Input *in, float dt)
     if (mode != MODE_PLAY) { shop_open = false; return; }
     shop_tick(in);
     respray_tick(dt);
-    export_tick(dt);
     export_hint();
+    export_tick(dt);
     fare_tick(dt);
     stash_tick();
 }

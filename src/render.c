@@ -25,14 +25,14 @@ static int shadow_size = SH_SIZE;
 
 enum { U_VP, U_MODEL, U_TINT, U_BONES, U_PAL, U_LVP, U_LDIR, U_LCOL, U_SUNDIR, U_MOONDIR, U_SUNGLOW, U_SKY,
        U_GND, U_TOP, U_HOR, U_FOG, U_FOGDEN, U_CAM, U_NIGHT, U_TIME, U_SHINFO, U_LIGHTS, U_LIGHTCOL,
-       U_NLIGHTS, U_LAMPS, U_NLAMPS, U_CELLS, U_INVVP, U_SRC, U_SRC2, U_TEXEL, U_EXPO, U_BLOOM, U_GRADE,
+       U_NLIGHTS, U_LAMPS, U_NLAMPS, U_CELLS, U_INVVP, U_SRC, U_SRC2, U_TEXEL, U_EXPO, U_BLOOM, U_GRADE, U_BEAM,
        U_COUNT };
 
 static const char *uname[U_COUNT] = {
     "uVP", "uModel", "uTint", "uBones", "uPal", "uLVP", "uLDir", "uLCol", "uSunDir", "uMoonDir", "uSunGlow",
     "uSky", "uGnd", "uTop", "uHor", "uFog", "uFogDen", "uCam", "uNight", "uTime", "uShInfo", "uLights",
     "uLightCol", "uNLights", "uLamps", "uNLamps", "uCells", "uInvVP", "uSrc", "uSrc2", "uTexel", "uExpo",
-    "uBloom", "uGrade",
+    "uBloom", "uGrade", "uBeam",
 };
 
 typedef struct { GLuint id; GLint u[U_COUNT]; unsigned stamp; } Prog;
@@ -114,6 +114,14 @@ static const char *VS_FULL = GLSL(
         gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
     });
 
+static const char *VS_SKY = GLSL(
+    out vec2 vUV;
+    void main() {
+        vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+        vUV = p;
+        gl_Position = vec4(p * 2.0 - 1.0, 1.0, 1.0);
+    });
+
 static const char *VS_STATIC = GLSL(
     layout(location = 0) in vec3 aPos;
     layout(location = 1) in vec2 aUV;
@@ -176,6 +184,7 @@ static const char *FS_COMMON = GLSL(
     uniform sampler2DShadow uShadow;
     uniform vec4 uShInfo;
     uniform vec4 uLights[24]; uniform vec3 uLightCol[24]; uniform int uNLights;
+    uniform vec3 uBeam[24];
     uniform vec4 uLamps[32]; uniform int uNLamps;
 
     float hash12(vec2 p) {
@@ -213,6 +222,7 @@ static const char *FS_COMMON = GLSL(
         vec3 c = (uLVP * vec4(q, 1.0)).xyz * 0.5 + 0.5;
         if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || c.z > 1.0) return 1.0;
         float bias = (0.05 + 0.12 * (1.0 - ndl)) / uShInfo.y;
+        float e = max(abs(c.x - 0.5), abs(c.y - 0.5)) * 2.0;
         float s = texture(uShadow, vec3(c.xy, c.z - bias));
         if (uShInfo.w > 1.5) {
             for (int i = -1; i <= 1; i++)
@@ -221,7 +231,6 @@ static const char *FS_COMMON = GLSL(
                         s += texture(uShadow, vec3(c.xy + vec2(i, j) * uShInfo.z, c.z - bias));
             s /= 9.0;
         }
-        float e = max(abs(c.x - 0.5), abs(c.y - 0.5)) * 2.0;
         return mix(s, 1.0, smoothstep(0.75, 1.0, e));
     }
     vec3 dyn_lights(vec3 p, vec3 n) {
@@ -230,15 +239,19 @@ static const char *FS_COMMON = GLSL(
             vec3 d = uLights[i].xyz - p;
             float r = uLights[i].w, q = dot(d, d) / (r * r);
             if (q >= 1.0) continue;
+            vec3 incoming = d * inversesqrt(max(dot(d,d), 0.0001));
             float a = (1.0 - q) * (1.0 - q);
-            c += uLightCol[i] * a * (max(dot(n, normalize(d)), 0.0) * 0.85 + 0.15);
+            if (dot(uBeam[i], uBeam[i]) > 0.1)
+                a *= smoothstep(0.77, 0.95, dot(-incoming, uBeam[i]));
+            c += uLightCol[i] * a * (max(dot(n, incoming), 0.0) * 0.85 + 0.15);
         }
         if (uNight > 0.01) {
             for (int i = 0; i < uNLamps; i++) {
                 vec3 d = uLamps[i].xyz - p;
                 float q = dot(d, d) * (1.0 / 529.0);
-                if (q >= 1.0) continue;
+                if (q >= 1.0 || d.y <= 0.0) continue;
                 float a = (1.0 - q) * (1.0 - q) / (1.0 + q * 3.0);
+                a *= smoothstep(0.08, 0.37, d.y * inversesqrt(max(dot(d,d), 0.001)));
                 c += vec3(1.0, 0.52, 0.16) * 3.6 * uNight * a * uLamps[i].w *
                     (max(dot(n, normalize(d)), 0.0) * 0.8 + 0.2);
             }
@@ -282,8 +295,10 @@ static const char *FS_WORLD = GLSL(
             alb = mix(alb, g, smoothstep(0.42, 0.58, vSeed + (dn - 0.5) * 0.7));
         }
         vec2 duv = abs(N.y) > 0.6 ? vPos.xz : (abs(N.x) > abs(N.z) ? vPos.zy : vPos.xy);
-        float dt = texture(uTex, vec3(duv * 0.6, float(L_DETAIL))).r;
-        alb *= mix(1.0, dt * 2.0, 0.3 * (1.0 - smoothstep(25.0, 110.0, dist)));
+        if (dist < 110.0) {
+            float dt = texture(uTex, vec3(duv * 0.6, float(L_DETAIL))).r;
+            alb *= mix(1.0, dt * 2.0, 0.3 * (1.0 - smoothstep(25.0, 110.0, dist)));
+        }
 
         if (ly == L_GRASS || ly == L_SAND || ly == L_ASPHALT || ly == L_SIDEWALK || ly == L_QUAY) {
             float mv = vnoise(vPos.xz * 0.045) * 0.6 + vnoise(vPos.xz * 0.17 + 7.0) * 0.4;
@@ -332,7 +347,8 @@ static const char *FS_WORLD = GLSL(
             int st = int(texelFetch(uSig, ivec2(g, 0), 0).r * 255.0 + 0.5);
             bool on = (lamp == 0 && st == 2) || (lamp == 1 && st == 1) || (lamp == 2 && st == 0);
             vec3 lc = lamp == 0 ? vec3(5.0, 0.25, 0.15) : (lamp == 1 ? vec3(5.0, 3.0, 0.2) : vec3(0.3, 5.0, 1.8));
-            col = on ? lc : vec3(0.015);
+            float lens = 1.0 - smoothstep(0.31, 0.50, length(vUV - 0.5));
+            col = on ? lc * (0.12 + lens * mix(0.52, 1.0, uNight)) : vec3(0.015);
         }
         oCol = vec4(apply_fog(col, vPos), ca);
     });
@@ -663,7 +679,7 @@ static int cur_pass = PASS_MAIN;
 static unsigned stamp = 1;
 static GLuint cur_prog;
 
-typedef struct { Vector3 p, c; float r; } Lt;
+typedef struct { Vector3 p, c; float r; Vector3 dir; } Lt;
 static Lt lt_next[MAX_LIGHTS * 3];
 static int n_next;
 
@@ -673,6 +689,7 @@ static struct {
     float fogden, night, time, shinfo[4], expo, bloom, grade[4];
     int nl, nlamps;
     float lights[MAX_LIGHTS * 4], lcols[MAX_LIGHTS * 3], lamps[32 * 4];
+    Vector3 beam[MAX_LIGHTS];
 } S;
 
 void light_add(Vector3 p, Vector3 rgb, float radius)
@@ -680,6 +697,11 @@ void light_add(Vector3 p, Vector3 rgb, float radius)
     for (int i = 0; i < n_next; i++)
         if (Vector3DistanceSqr(lt_next[i].p, p) < 0.01f) return;
     if (n_next < MAX_LIGHTS * 3) lt_next[n_next++] = (Lt){ p, rgb, radius };
+}
+
+void light_beam(Vector3 p, Vector3 dir, Vector3 rgb, float radius)
+{
+    if (n_next < MAX_LIGHTS * 3) lt_next[n_next++] = (Lt){p, rgb, radius, dir};
 }
 
 static void use(Prog *p)
@@ -699,6 +721,7 @@ static void use(Prog *p)
     if (p->u[U_SHINFO] >= 0) glUniform4fv(p->u[U_SHINFO], 1, S.shinfo);
     if (p->u[U_LIGHTS] >= 0) glUniform4fv(p->u[U_LIGHTS], MAX_LIGHTS, S.lights);
     if (p->u[U_LIGHTCOL] >= 0) glUniform3fv(p->u[U_LIGHTCOL], MAX_LIGHTS, S.lcols);
+    if (p->u[U_BEAM] >= 0) glUniform3fv(p->u[U_BEAM], S.nl, (const float *)S.beam);
     if (p->u[U_NLIGHTS] >= 0) glUniform1i(p->u[U_NLIGHTS], S.nl);
     if (p->u[U_LAMPS] >= 0) glUniform4fv(p->u[U_LAMPS], 32, S.lamps);
     if (p->u[U_NLAMPS] >= 0) glUniform1i(p->u[U_NLAMPS], S.nlamps);
@@ -825,7 +848,7 @@ void render_init(void)
     pr_car = prog_make(VS_MESH, fs_car);
     pr_prop = prog_make(VS_MESH, fs_prop);
     pr_char = prog_make(VS_SKIN, fs_char);
-    pr_sky = prog_make(VS_FULL, fs_sky);
+    pr_sky = prog_make(VS_SKY, fs_sky);
     pr_shw = prog_make(VS_SHADOW_STATIC, FS_SHADOW_STATIC);
     pr_shmesh = prog_make(VS_SHADOW_MESH, FS_EMPTY);
     pr_shskin = prog_make(VS_SHADOW_SKIN, FS_EMPTY);
@@ -938,6 +961,7 @@ static void collect_lights(void)
         }
         used[best] = true;
         int k = S.nl++;
+        S.beam[k] = c[best].dir;
         S.lights[k * 4 + 0] = c[best].p.x; S.lights[k * 4 + 1] = c[best].p.y;
         S.lights[k * 4 + 2] = c[best].p.z; S.lights[k * 4 + 3] = c[best].r;
         S.lcols[k * 3 + 0] = c[best].c.x; S.lcols[k * 3 + 1] = c[best].c.y; S.lcols[k * 3 + 2] = c[best].c.z;
@@ -1069,8 +1093,9 @@ void render_frame(int w, int h)
     S.cam = eye;
     S.time = tt;
     scene_colors(sun_dir.y);
-    Vector3 center = Vector3Add(eye, Vector3Scale(fwd, 55.0f));
-    center.y = Clamp(center.y - fwd.y * 0, 0, 40);
+    const Ped *p = &peds[PLAYER];
+    Vector3 center = p->car >= 0 && cars[p->car].used ? cars[p->car].pos : p->pos;
+    center.y = Clamp(center.y, 0, 40);
     shadow_matrix(center);
     cars_light_emit();
     collect_lights();
@@ -1109,13 +1134,9 @@ void render_frame(int w, int h)
     glBindFramebuffer(GL_FRAMEBUFFER, T.msaa_fbo);
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClear(GL_DEPTH_BUFFER_BIT); // the sky writes every color sample
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    use(&pr_sky);
-    fullscreen();
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_TRUE);
@@ -1131,9 +1152,11 @@ void render_frame(int w, int h)
     pickups_draw(PASS_MAIN);
     cops_draw(PASS_MAIN);
 
+    glDepthMask(GL_FALSE);
+    use(&pr_sky);
+    fullscreen();
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glDepthMask(GL_FALSE);
     use(&pr_water);
     world_draw_part(GEO_WATER);
     use(&pr_glass);

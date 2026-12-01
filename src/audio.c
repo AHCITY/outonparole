@@ -152,7 +152,7 @@ static int nclips, nplain_samples;
 
 float *ogg_decode(const unsigned char *blob, int len, int *n);
 int out_open(void (*fill)(float *out, unsigned frames));
-#ifdef _WIN32
+#ifndef __APPLE__
 void out_close(void);
 #endif
 
@@ -693,7 +693,7 @@ void audio_init(void)
 
 void audio_close(void)
 {
-#ifdef _WIN32
+#ifndef __APPLE__
     out_close();
 #endif
     free(bank);

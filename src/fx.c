@@ -455,6 +455,16 @@ static void quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, int sprite, Vector4
     vtx(a, u0, v0 + w, col); vtx(c, u0 + w, v0, col); vtx(d, u0, v0, col);
 }
 
+void fx_lamp_glow(Vector3 p, Vector3 rgb, float radius, float intensity)
+{
+    if (intensity < .005f) return;
+    Vector3 r = Vector3Scale(r_cam_right, radius);
+    Vector3 u = Vector3Scale(r_cam_up, radius);
+    quad(Vector3Subtract(Vector3Subtract(p, r), u), Vector3Subtract(Vector3Add(p, r), u),
+         Vector3Add(Vector3Add(p, r), u), Vector3Add(Vector3Subtract(p, r), u),
+         SP_CORE, (Vector4){rgb.x, rgb.y, rgb.z, intensity});
+}
+
 static void flush(bool additive, float *tint)
 {
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -581,6 +591,22 @@ void fx_draw(int pass)
     if (nvb) flush(false, tint);
     draw_parts(true);
     draw_tracers();
+    if (r_night > .02f) {
+        Vector4 lamps[32];
+        int n = world_lamps(cam.position, lamps, 16 + render_quality * 8);
+        for (int i = 0; i < n; i++) {
+            // Lamp positions used by the lighting shader are 30 cm below the
+            // housing origin. The lens is 10.5 cm below that origin.
+            float lens = lamps[i].y + .195f;
+            float below = lens - cam.position.y;
+            if (below <= 0) continue;
+            const float radius = .40f;
+            fx_lamp_glow((Vector3){lamps[i].x, lens - radius - .02f, lamps[i].z},
+                         (Vector3){1, .53f, .16f}, radius,
+                         lamps[i].w * r_night * .52f * sstep(0, 1.4f, below));
+        }
+    }
+    world_signal_glows(cam.position);
     if (nvb) flush(true, tint);
     glBindVertexArray(0);
 }
