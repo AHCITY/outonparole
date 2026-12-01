@@ -247,7 +247,7 @@ static void map_disc(const View *v, float r)
         map_vertex(v, (Vector2){ v->c.x + sinf(a0) * r, v->c.y - cosf(a0) * r });
     }
     rlEnd();
-    rlSetTexture(0);
+    rlSetTexture(rlGetTextureIdDefault());
 }
 
 static void map_rect(const View *v, Rectangle r)
@@ -260,7 +260,7 @@ static void map_rect(const View *v, Rectangle r)
     map_vertex(v, (Vector2){ r.x + r.width, r.y + r.height });
     map_vertex(v, (Vector2){ r.x + r.width, r.y });
     rlEnd();
-    rlSetTexture(0);
+    rlSetTexture(rlGetTextureIdDefault());
 }
 
 // ---- shapes
@@ -352,7 +352,7 @@ static Vector3 route[ROUTE_POINTS], route_goal, waypoint;
 static int route_n, route_first, route_marker = -1;
 static bool waypoint_set;
 static float route_check;
-static const Color ROUTE_INK = { 255, 155, 29, 255 };
+static const Color ROUTE_INK = { 255, 183, 37, 255 };
 
 static void route_pin(Vector2 p, float r)
 {
@@ -482,7 +482,7 @@ static void route_draw(const View *v, float radius, float scale)
             b = Vector2Add(a, Vector2Scale(d, hi));
             a = Vector2Add(a, Vector2Scale(d, lo));
         }
-        float width = fmaxf(2.6f, 4.2f * scale);
+        float width = fmaxf(3.2f, 4.8f * scale);
         DrawLineEx(a, b, width + 2, (Color){24, 17, 9, 240});
         DrawLineEx(a, b, width, ROUTE_INK);
     }

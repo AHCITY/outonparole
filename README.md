@@ -1,12 +1,14 @@
 # Out on Parole
 
-A compact, early-2000s-style open-world game built in C with raylib. Explore the city on foot or by car, play story missions, pick up taxi fares, and follow a route to your objective or to a waypoint you place.
+**A GTA-inspired open-world game under 1.5 MB.**
+
+Built in C with raylib. Explore the city on foot or by car, play story missions, pick up taxi fares, and follow a route to your objective or to a waypoint you place.
 
 ![The waterfront in daylight](docs/screenshots/coast.webp)
 
 ## Launch
 
-Extract the Windows x64 build and run **OutOnParole.exe**. The complete build, including credits and license notices, is **1,183,164 bytes** unpacked or **837,791 bytes** as a ZIP. Required game assets are embedded. See the [build instructions](docs/build.md) for Windows, Linux, and macOS.
+Download the executable for your system from [GitHub Releases](https://github.com/AHCITY/outonparole/releases). On Windows, run the `.exe`. On Linux x64, run `chmod +x OutOnParole-linux-x64` and then `./OutOnParole-linux-x64` from a graphical session. Required game assets are embedded. The [build instructions](docs/build.md) cover Windows, Linux, and macOS.
 
 Choose **New Game** to start at the police station. To create a checkpoint, use **Pause → Save Game**. **Continue** restores saved progress and applies any outstanding hospital or arrest recovery. Graphics and audio settings are saved separately.
 
@@ -44,3 +46,4 @@ Original game and engine by [shaydex-codes](https://github.com/shaydex-codes/out
 - comrade1280 created the [Generic Passenger Car Pack](https://sketchfab.com/3d-models/20f9af9b8a404d5cb022ac6fe87f21f5). The original project simplified and recolored the cars. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - kazuma created the police helicopter model via Poly Pizza (CC0).
 - Sound effects come from Kenney and OpenGameArt contributors Tabasco (Vincent Sevedge), kurt, rubberduck, StarNinjas, Joth, TinyWorlds, Till Behrend, Nocturnal_Vanguard, and WuxiaScrub (CC0). Engines, sirens, and ambience are synthesized.
+- The game icon adapts the [Tabler car icon](https://github.com/tabler/tabler-icons/blob/main/icons/outline/car.svg). [MIT license](assets/LICENSE-Tabler.txt)

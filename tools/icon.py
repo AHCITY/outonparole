@@ -32,11 +32,17 @@ for size in sizes:
     for y in range(size):
         pixels.append(0)
         for x in range(size):
-            color = bytes(4)
-            for polygon, fill in layers:
-                if inside((x + 0.5) * 32 / size, (y + 0.5) * 32 / size, polygon):
-                    color = fill
-            pixels.extend(color)
+            rgb = [0, 0, 0]
+            covered = 0
+            for sy in (0.25, 0.75):
+                for sx in (0.25, 0.75):
+                    for polygon, fill in reversed(layers):
+                        if inside((x + sx) * 32 / size, (y + sy) * 32 / size, polygon):
+                            covered += 1
+                            for i in range(3):
+                                rgb[i] += fill[i]
+                            break
+            pixels.extend([*(channel // max(covered, 1) for channel in rgb), covered * 255 // 4])
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) +
            chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b""))
     directory.extend(struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(png), 6 + 16 * len(sizes) + len(payload)))
