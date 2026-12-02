@@ -1,0 +1,29 @@
+name: Development checks
+
+on:
+  push:
+    branches: [main]
+    paths: ['tools/net_*.c', 'tools/net_session.h', '.github/workflows/network-probe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  loopback:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify local UDP handshake, round trip and shutdown
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/net_session.c tools/net_probe.c -o /tmp/net_probe
+          /tmp/net_probe host 39581 > /tmp/net_host.log &
+          host=$!
+          trap 'kill "$host" 2>/dev/null || true' EXIT
+          /tmp/net_probe join 127.0.0.1 39581 | tee /tmp/net_client.log
+          wait "$host"
+          grep -Fx "$(head -n 1 /tmp/net_client.log)" /tmp/net_host.log
+          grep -q '^RTT ' /tmp/net_client.log
+          grep -q '^Disconnected$' /tmp/net_host.log
+          if /tmp/net_probe join 127.0.0.1 39582 > /tmp/net_timeout.log; then exit 1; fi
+          grep -q '^Timed out$' /tmp/net_timeout.log
