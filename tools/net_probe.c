@@ -38,9 +38,10 @@ int main(int argc, char **argv)
     uint32_t pid = getpid();
 #endif
     uint32_t start = now_ms();
+    enum NetError error;
     NetSession *s = net_open("127.0.0.1", host ? NULL : argv[2], (uint16_t)port,
-                             ((pid * 2654435761u) ^ start) | 1u);
-    if (!s) { fprintf(stderr, "Could not open the UDP socket\n"); return 1; }
+                             ((pid * 2654435761u) ^ start) | 1u, &error);
+    if (!s) { fprintf(stderr, "%s\n", net_error_text(error)); return 1; }
     enum NetState state = NET_WAITING;
     int result = 1;
     for (uint32_t now; (now = now_ms()) - start < 9000;) {
@@ -57,7 +58,8 @@ int main(int argc, char **argv)
             break;
         }
         if (state >= NET_TIMED_OUT) {
-            puts(state == NET_CLOSED ? "Disconnected" : "Timed out");
+            puts(state == NET_CLOSED ? "Disconnected" :
+                 state == NET_TIMED_OUT ? "Timed out" : net_error_text(net_error(s)));
             result = state == NET_CLOSED ? 0 : 1;
             break;
         }
