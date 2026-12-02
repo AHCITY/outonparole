@@ -137,12 +137,15 @@ void world_draw(int pass);                      // called by render.c
 
 // ---- cars (car.c)
 
-#define MAX_CARS 96
-enum { AI_NONE, AI_PARKED, AI_TRAFFIC, AI_COP, AI_FLEE, AI_WRECK };
+#define ROAD_CARS 96
+#define PEER_CARS 104
+#define MAX_CARS 112
+enum { AI_NONE, AI_PARKED, AI_TRAFFIC, AI_COP, AI_FLEE, AI_WRECK, AI_NET, AI_NET_PLAYER };
 
 typedef struct {
     bool used;
     int model, ai;
+    uint32_t serial;
     Vector3 pos, vel;      // centre of mass, world
     Quaternion rot;
     Vector3 angvel;
@@ -318,14 +321,15 @@ void audio_render(float *out, int frames); // stereo interleaved, 44100 Hz; used
 // ---- hud (hud.c)
 
 void hud_draw(int w, int h);
-enum { MENU_NONE, MENU_PLAY, MENU_TITLE, MENU_NEW, MENU_CONTINUE, MENU_SAVE, MENU_QUIT };
+enum { MENU_NONE, MENU_PLAY, MENU_TITLE, MENU_NEW, MENU_CONTINUE, MENU_SAVE, MENU_QUIT, MENU_ONLINE };
 extern bool continue_available, hud_visible;
 void hud_cheat_open(void);
 void cheat_apply(const char *code);
 void hud_navigation_tick(void);
 void hud_navigation_reset(void);
 void hud_prepare(void);
-int hud_menu_update(int w, int h);
+int hud_menu_update(int w, int h, uint32_t seed);
+void hud_multiplayer_return(const char *notice);
 void hud_menu_reset(void);
 void hud_msg(const char *text, float secs);
 void hud_big(const char *text, float secs);  // centre screen, e.g. on death

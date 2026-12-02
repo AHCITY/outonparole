@@ -2,6 +2,7 @@
 #include <string.h>
 #include "ped.h"
 #include "city.h"
+#include "multi.h"
 
 #define CLIP_WALK_MS 1.2f
 #define CLIP_JOG_MS 3.0f
@@ -456,10 +457,34 @@ Vector3 ped_hand(const Ped *p)
     return Vector3Transform(bind_p[skel.hand_r], MatrixMultiply(pv[i].bones[skel.hand_r], pv[i].xf));
 }
 
+static void draw_peers(float maxd)
+{
+    if (!multi_playing) return;
+    for (int i = 0; i < NET_PLAYERS; i++) {
+        Vector3 pos; float yaw, phase; int anim; bool driving;
+        if (!multi_pose(i, &pos, &yaw, &anim, &phase, &driving) || driving ||
+            Vector3DistanceSqr(pos, cam.position) > maxd * maxd || !world_sphere_visible(pos, 3)) continue;
+        Quaternion rot[MAX_BONES];
+        Matrix bones[MAX_BONES];
+        Vector3 hips;
+        pose_sample(&clips[anim], phase, rot, &hips);
+        pose_matrices(rot, hips, bones);
+        const Ped *p = &peds[PLAYER];
+        Color pal[R_COUNT];
+        memcpy(pal, p->pal, sizeof pal);
+        static const Color tees[] = {{88,159,216,255}, {95,181,147,255}, {207,142,77,255}, {177,124,200,255}};
+        pal[R_SHIRT] = tees[i % 4];
+        Matrix xf = MatrixMultiply(MatrixRotateY(yaw), MatrixTranslate(pos.x, pos.y, pos.z));
+        draw_char(body_mesh[p->body], xf, bones, pal);
+        if (p->hair >= 0) draw_char(hair_mesh[p->hair], xf, bones, pal);
+    }
+}
+
 void peds_draw(int pass)
 {
     static const Matrix grip = { -1, 0, 0, 0.0f, 0, 0, 1, 0.07f, 0, 1, 0, 0, 0, 0, 0, 1 };
     float maxd = pass == PASS_SHADOW ? 55 : 150;
+    draw_peers(maxd);
     for (int i = 0; i < MAX_PEDS; i++) {
         Ped *p = &peds[i];
         Priv *v = &pv[i];

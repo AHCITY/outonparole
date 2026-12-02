@@ -1,4 +1,5 @@
 #include "city.h"
+#include "multi.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,12 +170,15 @@ static int random_model(void)
 int car_spawn(int model, Vector3 p, float yaw, int ai)
 {
     int id = -1;
-    for (int i = 0; i < MAX_CARS; i++) if (!cars[i].used) { id = i; break; }
+    for (int i = multi_guest ? ROAD_CARS : 0; i < (multi_guest ? PEER_CARS : ROAD_CARS); i++)
+        if (!cars[i].used) { id = i; break; }
     if (id < 0 || model < 0 || model >= CAR_MODELS) return -1;
     Car *c = &cars[id];
     memset(c, 0, sizeof *c);
     memset(&ex[id], 0, sizeof ex[id]);
     c->used = true;
+    static uint32_t serial;
+    c->serial = ++serial;
     c->model = model;
     c->ai = ai;
     c->driver = -1;
@@ -212,7 +216,7 @@ int car_near(Vector3 p, float r)
     int best = -1;
     float bd = r * r;
     for (int i = 0; i < MAX_CARS; i++) {
-        if (!cars[i].used) continue;
+        if (!cars[i].used || cars[i].ai >= AI_NET) continue;
         float d = Vector3DistanceSqr(cars[i].pos, p);
         if (d < bd) { bd = d; best = i; }
     }
@@ -305,7 +309,7 @@ static void explode_car(int ci)
 
 void car_damage(int ci, float dmg, Vector3 at, int attacker)
 {
-    if (ci < 0 || ci >= MAX_CARS || !cars[ci].used || dmg <= 0) return;
+    if (ci < 0 || ci >= MAX_CARS || !cars[ci].used || cars[ci].ai >= AI_NET || dmg <= 0) return;
     Car *c = &cars[ci];
     if (attacker >= 0) ex[ci].attacker = attacker;
     ex[ci].asleep = false;
@@ -785,10 +789,21 @@ static void world_collide(int ci)
 static void car_vs_car(int a, int b)
 {
     Car *A = &cars[a], *B = &cars[b];
+    if (A->ai == AI_NET_PLAYER || B->ai == AI_NET_PLAYER ||
+        (A->ai == AI_NET && B->ai == AI_NET)) return;
     if (fabsf(A->pos.y - B->pos.y) > 1.1f) return;
     Foot fa = foot_of(A), fb = foot_of(B);
     Vector3 n; float d;
     if (!sat(&fa, &fb, &n, &d)) return;
+    if (A->ai == AI_NET || B->ai == AI_NET) {
+        Car *local = A->ai == AI_NET ? B : A;
+        Car *replica = local == A ? B : A;
+        if (local == B) n = Vector3Negate(n);
+        local->pos = Vector3Add(local->pos, Vector3Scale(n, d + .01f));
+        float toward = dot2(Vector3Subtract(local->vel, replica->vel), n);
+        if (toward < 0) local->vel = Vector3Subtract(local->vel, Vector3Scale(n, toward));
+        return;
+    }
     float ma = car_models[A->model].mass_kg, mb = car_models[B->model].mass_kg;
     bool sa = ex[a].asleep, sb = ex[b].asleep;
     if (sa) wake(a);
@@ -883,7 +898,7 @@ bool cars_push(Vector3 *p, float radius)
     bool hit = false;
     for (int i = 0; i < MAX_CARS; i++) {
         Car *c = &cars[i];
-        if (!c->used) continue;
+        if (!c->used || c->ai == AI_NET_PLAYER) continue;
         if (fabsf(c->pos.x - p->x) > 4 || fabsf(c->pos.z - p->z) > 4) continue;
         float bottom = origin_of(c).y, top = bottom + car_models[c->model].size.y;
         if (p->y + 1.7f < bottom + 0.2f || p->y > top) continue;
@@ -1538,8 +1553,9 @@ static bool try_spawn_parked(Vector3 around, float rmin, float rmax)
 
 static void manage_population(void)
 {
-    if (!nlanes) return;
-    Vector3 pf = focus();
+    if (!nlanes || multi_guest) return;
+    Vector3 host = focus();
+    Vector3 pf = multi_traffic_focus(host, (unsigned)(ticks / 30));
     bool initial = !popped || ticks < 90;
     int nt = count_ai(AI_TRAFFIC);
     int budget = initial ? 5 : (ticks % 4 == 0 ? 1 : 0);
@@ -1554,10 +1570,11 @@ static void manage_population(void)
     popped = true;
 
     // despawn far or wedged cars when nobody is looking
-    int i = (int)(ticks % MAX_CARS);
+    int i = (int)(ticks % ROAD_CARS);
     Car *c = &cars[i];
     if (!c->used || c->driver == PLAYER || i == peds[PLAYER].car) return;
-    float d = len2(Vector3Subtract(c->pos, pf));
+    float d = len2(Vector3Subtract(c->pos, host));
+    if (multi_traffic_near(c->pos) && c->pos.y > -5.5f) return;
     bool far = d > 180 && !in_view(c->pos, 330);   // recycled into the ring near the player
     bool wedged = (c->ai == AI_TRAFFIC || c->ai == AI_FLEE) && c->stuck_s > 8 && !in_view(c->pos, 400);
     bool junk = (c->ai == AI_NONE || c->ai == AI_WRECK || c->ai == AI_PARKED) && d > 300 && !in_view(c->pos, 500);
@@ -1681,7 +1698,7 @@ void cars_tick(float dt)
     for (int i = 0; i < MAX_PEDS; i++) if (ped_hit_cd[i] > 0) ped_hit_cd[i] -= dt;
     for (int i = 0; i < MAX_CARS; i++) {
         Car *c = &cars[i];
-        if (!c->used) continue;
+        if (!c->used || c->ai >= AI_NET) continue;
         Ex *x = &ex[i];
         sync_driver(i);
         if (c->driver >= 0 && x->asleep) wake(i);
@@ -1721,7 +1738,7 @@ void cars_tick(float dt)
 #endif
     for (int i = 0; i < MAX_CARS; i++) {
         Car *c = &cars[i];
-        if (!c->used) continue;
+        if (!c->used || c->ai >= AI_NET) continue;
         if (ex[i].asleep && c->ai == AI_PARKED && c->driver < 0) {
             // sleeping cars still collide with awake ones, handled in the pair loop
         } else {
@@ -1740,9 +1757,9 @@ void cars_tick(float dt)
     for (int i = 0; i < MAX_CARS; i++) {
         if (!cars[i].used) continue;
         for (int j = i + 1; j < MAX_CARS; j++) {
-            if (!cars[j].used) continue;
+            if (!cars[j].used || (cars[i].ai >= AI_NET && cars[j].ai >= AI_NET)) continue;
             if (fabsf(cars[i].pos.x - cars[j].pos.x) > 6 || fabsf(cars[i].pos.z - cars[j].pos.z) > 6) continue;
-            if (ex[i].asleep && ex[j].asleep) continue;
+            if (cars[i].ai < AI_NET && cars[j].ai < AI_NET && ex[i].asleep && ex[j].asleep) continue;
             car_vs_car(i, j);
         }
     }
@@ -1750,7 +1767,7 @@ void cars_tick(float dt)
     dbg("pairs");
 #endif
     for (int i = 0; i < MAX_CARS; i++) {
-        if (!cars[i].used) continue;
+        if (!cars[i].used || cars[i].ai >= AI_NET) continue;
         car_vs_peds(i);
         fire_and_smoke(i, dt);
     }
@@ -1765,6 +1782,7 @@ void cars_tick(float dt)
 
 static Matrix body_matrix(const Car *c, Matrix chassis)
 {
+    if (c->ai >= AI_NET) return chassis;
     const Ex *x = &ex[c - cars];
     if (fabsf(x->body_pitch) + fabsf(x->body_roll) < 0.0005f) return chassis;
     float y = com_y(c);
@@ -1865,7 +1883,7 @@ void cars_draw(int pass)
         for (int w = 0; w < 4; w++) {
             bool left = m->wheel_pos[w].x > 0;
             float steer = 0;
-            if (w < 2) steer = ex[i].wheel_steer;
+            if (w < 2 && c->ai < AI_NET) steer = ex[i].wheel_steer;
             Matrix spin = MatrixRotateX(left ? c->wheel_spin[w] : -c->wheel_spin[w]);
             Matrix yaw = MatrixRotateY(steer + (left ? 0 : PI));
             Matrix t = MatrixTranslate(m->wheel_pos[w].x, m->wheel_r + c->wheel_comp[w], m->wheel_pos[w].z);

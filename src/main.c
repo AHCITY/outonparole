@@ -4,6 +4,7 @@
 #include "jobs.h"
 #include "combat.h"
 #include "ped.h"
+#include "multi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -376,7 +377,8 @@ int main(int argc, char **argv)
 {
     uint32_t seed = 1;
     const char *script = NULL, *replay = NULL, *record = NULL, *save_inputs = NULL;
-    const char *progress = NULL;
+    const char *progress = NULL, *join = NULL, *relay = NULL;
+    bool host = false, mute = false;
     float seconds = 0, hours = 17.5f;
     int w = 1600, h = 900;
     bool fast = false, hidden = false, start_play = false, explicit_size = false;
@@ -402,13 +404,34 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--fast")) fast = true;
         else if (!strcmp(a, "--hidden")) hidden = true;
         else if (!strcmp(a, "--play")) start_play = true;
+        else if (!strcmp(a, "--host")) host = true;
+        else if (!strcmp(a, "--join") && *v) { join = !strcmp(v, "lan") ? "" : v; i++; }
+        else if (!strcmp(a, "--mute")) mute = true;
+        else if (!strcmp(a, "--host-relay") && *v) { host = true; relay = v; i++; }
+        else if (!strcmp(a, "--join-relay") && *v) { join = relay = v; i++; }
+        else if (!strcmp(a, "--net-port")) {
+            char *end;
+            long port = strtol(v, &end, 10);
+            if (*end || port < 1024 || port > 65535) return 1;
+            multi_port = (int)port;
+            i++;
+        }
         else if (!strcmp(a, "--quality")) { preset = (int)Clamp(atoi(v), 0, 2); i++; }
         else { fprintf(stderr, "unknown option %s\n", a); return 1; }
     }
     bool offscreen = record || script || replay;
+    bool net_cli = host || join;
+    if ((host && join) || (net_cli && offscreen)) return 1;
     char progress_path[640];
     const char *config = !offscreen && !hidden && save_path_default(progress_path, sizeof progress_path) ? progress_path : NULL;
     if (config && seed == 1 && !progress) progress = progress_path;
+    const char *solo_progress = progress;
+    char online_path[680];
+    const char *online_progress = NULL;
+    if (solo_progress) {
+        int n = snprintf(online_path, sizeof online_path, "%s.online", solo_progress);
+        if (n > 0 && n < (int)sizeof online_path) online_progress = online_path;
+    }
     checkpoint_path = progress;
     checkpoint_seed = seed;
     int saved_w = w, saved_h = h;
@@ -423,7 +446,7 @@ int main(int argc, char **argv)
     continue_available = progress && (save_exists(progress, seed) ||
                                        save_recovery(progress, seed, &pending_outcome, &pending_balance));
     shot_w = w; shot_h = h;
-    audio_offline = offscreen;
+    audio_offline = offscreen || mute;
 
     unsigned flags = FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT;
     if (!fast && !record) flags |= FLAG_VSYNC_HINT;
@@ -494,6 +517,11 @@ int main(int argc, char **argv)
     double settings_check = GetTime();
     if (!offscreen && !start_play && !(hidden && seconds > 0)) mode = MODE_TITLE;
     hud_menu_reset();
+    if (net_cli) {
+        if (!(relay ? multi_open_relay(relay, host, seed) : multi_open(join, seed))) { fprintf(stderr, "%s\n", ng_message()); CloseWindow(); return 1; }
+        mode = MODE_TITLE;
+    }
+    double net_begin = GetTime();
     while (!WindowShouldClose()) {
         if (offscreen) {
             Input in = {0};
@@ -524,19 +552,47 @@ int main(int argc, char **argv)
         }
 
         int width = GetScreenWidth(), height = GetScreenHeight();
+        multi_frame();
+        if (multi_playing && ng_status() == NG_ERROR) {
+            char failure[96];
+            snprintf(failure, sizeof failure, "%s", ng_message());
+            if (net_cli) { fprintf(stderr, "%s\n", failure); break; }
+            multi_close();
+            progress = checkpoint_path = solo_progress;
+            garage_init(progress, seed);
+            continue_available = progress && (save_exists(progress, seed) ||
+                                 save_recovery(progress, seed, &pending_outcome, &pending_balance));
+            mode = MODE_TITLE;
+            hud_menu_reset();
+            hud_multiplayer_return(failure);
+        }
+        if (net_cli && !multi_playing && (ng_status() == NG_ERROR || GetTime() - net_begin > 25)) {
+            fprintf(stderr, "%s\n", ng_message());
+            break;
+        }
         bool focused = hidden || IsWindowFocused();
         bool menu = mode == MODE_PAUSE || mode == MODE_TITLE;
         float frame_dt = fminf(GetFrameTime(), 0.1f);
         if (menu) {
-            int action = focused ? hud_menu_update(width, height) : MENU_NONE;
+            int action = focused ? hud_menu_update(width, height, seed) : MENU_NONE;
+            if (net_cli && !multi_playing && multi_ready()) action = MENU_ONLINE;
             if (action == MENU_QUIT) break;
             if (action == MENU_SAVE) {
                 if (progress && paused_from == MODE_PLAY && save_write(progress, seed)) {
                     continue_available = true;
                     hud_msg("Game saved", 3);
                 } else hud_msg("Save unavailable", 3);
-            } else if (action == MENU_NEW || action == MENU_CONTINUE) {
-                respawn(police_pos);
+            } else if (action == MENU_NEW || action == MENU_CONTINUE || action == MENU_ONLINE) {
+                bool online = action == MENU_ONLINE;
+                if (online) multi_enter();
+                progress = checkpoint_path = online ? online_progress : solo_progress;
+                garage_init(progress, seed);
+                Vector3 start = police_pos;
+                if (online) {
+                    Vector3 at = Vector3Add(start, (Vector3){3 * (ng_slot() % 4), 0, 3 * (ng_slot() / 4)});
+                    if (!world_push(&at, .45f, 1.75f)) start = at;
+                }
+                respawn(start);
                 cash = 0;
                 day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
                 missions_restore(0);
@@ -544,7 +600,7 @@ int main(int argc, char **argv)
                 save_new_session();
                 hud_navigation_reset();
                 gear_restore(initial_gear, initial_weapon);
-                if (action == MENU_CONTINUE && progress) {
+                if ((action == MENU_CONTINUE || online) && progress) {
                     int old_cam = camera_distance_mode, old_vol = audio_volume;
                     save_load(progress, seed);
                     if (have_settings) {
@@ -557,6 +613,7 @@ int main(int argc, char **argv)
                     }
                 }
                 camera_update(&(Input){0}, DT);
+                if (online) { continue_available = false; multi_vehicle(); }
                 if (logged_pause && inputs) fwrite(&(Input){ .hit = BTN_PAUSE }, sizeof pending, 1, inputs);
                 logged_pause = false;
                 hud_menu_reset();
@@ -566,6 +623,13 @@ int main(int argc, char **argv)
                 logged_pause = false;
                 hud_menu_reset();
             } else if (action == MENU_TITLE) {
+                if (multi_playing) {
+                    multi_close();
+                    progress = checkpoint_path = solo_progress;
+                    garage_init(progress, seed);
+                    continue_available = progress && (save_exists(progress, seed) ||
+                                         save_recovery(progress, seed, &pending_outcome, &pending_balance));
+                }
                 mode = MODE_TITLE;
                 hud_menu_reset();
             }
@@ -578,6 +642,7 @@ int main(int argc, char **argv)
             blocked &= now.held;
             now.hit &= ~blocked;
             now.held &= ~blocked;
+            if (focused && mode == MODE_PLAY && IsKeyPressed(KEY_F3)) multi_vehicle();
             bool cheat = focused && mode == MODE_PLAY && IsKeyPressed(KEY_F2);
             if (!focused || cheat || (now.hit & BTN_PAUSE)) {
                 paused_from = mode;
@@ -598,6 +663,16 @@ int main(int argc, char **argv)
                     pending.hit = 0;
                     acc -= DT;
                 }
+            }
+        }
+        if (multi_playing && mode == MODE_PAUSE) {
+            acc += frame_dt;
+            while (acc >= DT) {
+                mode = paused_from;
+                tick(&(Input){0});
+                paused_from = mode;
+                mode = MODE_PAUSE;
+                acc -= DT;
             }
         }
         bool want_capture = focused && mode != MODE_PAUSE && mode != MODE_TITLE;
@@ -631,6 +706,7 @@ int main(int argc, char **argv)
         EndDrawing();
     }
 
+    multi_close();
     if (record) rec_close(&rec);
     if (inputs) fclose(inputs);
     if (config) settings_write(config, window_w, window_h, fullscreen);

@@ -7,6 +7,7 @@
 #include "combat.h"
 #include "cops.h"
 #include "jobs.h"
+#include "multi.h"
 
 #define MAP_PX 2048
 #define MAP_M 1280.0f
@@ -1113,12 +1114,89 @@ static void map_input(int w, int h)
     }
 }
 
-int hud_menu_update(int w, int h)
+static char address[49], net_notice[96];
+static int editing_address;
+
+void hud_multiplayer_return(const char *notice)
+{
+    snprintf(net_notice, sizeof net_notice, "%s", notice);
+    menu_page = MENU_MULTI;
+    menu_row = 0;
+    editing_address = false;
+}
+
+static int lobby_menu(int w, int h, uint32_t seed, bool back)
+{
+    enum NetGameStatus net = ng_status();
+    bool active = net != NG_OFF && net != NG_ERROR;
+    if (editing_address) {
+        if (back) { editing_address = false; return MENU_NONE; }
+        unsigned n = (unsigned)strlen(address);
+        if ((IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_V)) {
+            const char *paste = GetClipboardText();
+            if (paste) {
+                n = strcspn(paste, "\r\n \t");
+                if (n < sizeof address) { memcpy(address, paste, n); address[n] = 0; }
+                else n = (unsigned)strlen(address);
+            }
+        }
+        for (int c; (c = GetCharPressed()) != 0;) {
+            if (c < 128 && (isdigit(c) || c == '.' || (editing_address > 1 && (isxdigit(c) || c == '/'))) && n < sizeof address - 1) {
+                address[n++] = (char)c;
+                address[n] = 0;
+            }
+        }
+        if (IsKeyPressed(KEY_BACKSPACE) && n) address[--n] = 0;
+        if (IsKeyPressed(KEY_ENTER) && n) {
+            if (editing_address > 1) multi_open_relay(address, editing_address == 2, seed);
+            else multi_open(address, seed);
+            editing_address = false;
+            menu_row = 0;
+        }
+        return MENU_NONE;
+    }
+    int count = active ? 2 : 6;
+    if (back) {
+        if (active) { multi_close(); menu_row = 0; }
+        else hud_menu_reset();
+        return MENU_NONE;
+    }
+    bool pad = IsGamepadAvailable(0);
+    if (IsKeyPressed(KEY_UP) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_UP)))
+        menu_row = (menu_row + count - 1) % count;
+    if (IsKeyPressed(KEY_DOWN) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)))
+        menu_row = (menu_row + 1) % count;
+    bool click = false;
+    for (int i = 0; i < count; i++) {
+        if (!CheckCollisionPointRec(GetMousePosition(), menu_item(w, h, i))) continue;
+        click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        if (click || Vector2LengthSqr(GetMouseDelta()) > .01f) menu_row = i;
+        break;
+    }
+    if (!click && !IsKeyPressed(KEY_ENTER) &&
+        !(pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))) return MENU_NONE;
+    net_notice[0] = 0;
+    if (active) {
+        if (menu_row == 0 && multi_ready()) return MENU_ONLINE;
+        if (menu_row == 1) { multi_close(); menu_row = 0; }
+    } else if (menu_row < 2) {
+        multi_open(menu_row == 0 ? NULL : "", seed);
+        menu_row = 0;
+    } else if (menu_row < 5) {
+        editing_address = menu_row - 1;
+        address[0] = 0;
+        while (GetCharPressed()) {}
+    } else hud_menu_reset();
+    return MENU_NONE;
+}
+
+int hud_menu_update(int w, int h, uint32_t seed)
 {
     bool pad = IsGamepadAvailable(0);
     bool back = IsKeyPressed(KEY_ESCAPE) || (menu_page != MENU_CHEAT && IsKeyPressed(KEY_P)) ||
         (pad && (IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT) ||
                  IsGamepadButtonPressed(0, GAMEPAD_BUTTON_MIDDLE_RIGHT)));
+    if (menu_page == MENU_MULTI) return lobby_menu(w, h, seed, IsKeyPressed(KEY_ESCAPE) || (back && !editing_address));
     if (menu_page == MENU_CHEAT) {
         if (back) return MENU_PLAY;
         for (int c; (c = GetCharPressed()) != 0;)
@@ -1185,7 +1263,7 @@ int hud_menu_update(int w, int h)
         if (menu_row == 0) return continue_available ? MENU_CONTINUE : MENU_NONE;
         if (menu_row == 1) return MENU_NEW;
         if (menu_row == 6) return MENU_QUIT;
-        if (menu_row == 5) { menu_page = MENU_MULTI; menu_row = 0; return MENU_NONE; }
+        if (menu_row == 5) { hud_multiplayer_return(""); return MENU_NONE; }
         menu_page = menu_row - 1;
     } else {
         if (menu_row == 0) return MENU_PLAY;
@@ -1237,9 +1315,34 @@ static void menu_screen(int w, int h)
             text(controls[i][1], x + 148*s, y, 12*s, INK, 0);
         }
     } else if (menu_page == MENU_MULTI) {
-        text("IN DEVELOPMENT", x, h * .43f, 19*s, ACCENT, 0);
-        text("Local connection tests are underway.", x, h * .51f, 12*s, INK, 0);
-        text("Online play is not available yet.", x, h * .57f, 12*s, DIM, 0);
+        enum NetGameStatus net = ng_status();
+        bool active = net != NG_OFF && net != NG_ERROR;
+        if (editing_address) {
+            text(editing_address > 1 ? "INTERNET RELAY INVITE" : "HOST IPV4 ADDRESS", x, h * .43f, 15*s, ACCENT, 0);
+            text(address[0] ? address : "_", x, h * .51f, editing_address > 1 ? 9*s : 24*s, INK, 0);
+            text("Ctrl V paste / Enter connect / Esc back", x, h * .61f, 12*s, DIM, 0);
+            return;
+        }
+        static const char *const lobby_rows[] = {"Host lobby", "Find LAN lobby", "Join by address", "Host via relay", "Join via relay", "Back"};
+        for (int i = 0; i < (active ? 2 : 6); i++) {
+            Rectangle box = menu_item(w, h, i);
+            if (menu_row == i) DrawRectangleRec(box, (Color){40,49,63,255});
+            const char *label = !active ? lobby_rows[i] : i == 1 ? "Leave lobby" :
+                                multi_ready() ? "Enter city" : "Waiting for host";
+            text(label, box.x + 12*s, box.y + 8*s, 15*s, menu_row == i ? ACCENT : INK, 0);
+        }
+        text(net_notice[0] ? net_notice : ng_message(), x, h * .76f, 12*s, active ? INK : ACCENT, 0);
+        if (active) {
+            unsigned mask = ng_roster(), count = 0;
+            for (int i = 0; i < NET_PLAYERS; i++) count += (mask >> i) & 1u;
+            text(TextFormat("%u / %d players", count, NET_PLAYERS), x, h * .74f, 15*s, ACCENT, 0);
+            for (int i = 0; i < NET_PLAYERS; i++) if (mask & (1u << i))
+                text(TextFormat("P%d%s", i+1, i == ng_slot() ? "*" : ""), x + 39*s*(i%4),
+                     h*.80f + 24*s*(i/4), 13*s, INK, 0);
+            if (net == NG_HOST) text(TextFormat("UDP %d / Private lobby", multi_port), x, h*.95f, 11*s, DIM, 0);
+            if (net == NG_GUEST) text(TextFormat("%u MS RTT", ng_rtt()), x, h*.95f, 11*s, DIM, 0);
+        }
+        return;
     } else if (menu_page == MENU_CREDITS) {
         text("Game by shaydex-codes", x, h * 0.43f, 14*s, INK, 0);
         text("Fork development by AHCITY", x, h * 0.49f, 14*s, ACCENT, 0);
@@ -1269,6 +1372,10 @@ static void menu_screen(int w, int h)
             if (i >= 1 && i <= 3) snprintf(percent, sizeof percent, "%d%%", *volumes[i - 1] * 10);
             text(value, box.x + box.width - 10*s, box.y + 11*s, 12*s, ACCENT, 2);
         }
+    }
+    if (multi_playing && menu_page == MENU_ROOT) {
+        text(TextFormat("F3 Personal car / P%d", ng_slot() + 1), x, h * .88f, 12*s, INK, 0);
+        if (multi_guest) text(TextFormat("%u MS RTT", ng_rtt()), x, h * .93f, 12*s, DIM, 0);
     }
     if (mode == MODE_PAUSE && menu_page == MENU_ROOT && nmsg && msgs[nmsg - 1].until > game_s &&
         (!strcmp(msgs[nmsg - 1].t, "Game saved") || !strcmp(msgs[nmsg - 1].t, "Save unavailable")))
@@ -1347,6 +1454,26 @@ static void full_map(int w, int h, float S)
                           w * .5f, r.y + r.height + 12*S, fminf(13*S, w/480.0f), DIM, 1);
 }
 
+static void player_tags(int w, int h, float s)
+{
+    if (!multi_playing) return;
+    Vector3 forward = Vector3Subtract(cam.target, cam.position);
+    for (int i = 0; i < NET_PLAYERS; i++) {
+        Vector3 pos; float yaw, phase; int anim; bool driving;
+        if (!multi_pose(i, &pos, &yaw, &anim, &phase, &driving)) continue;
+        Vector3 d = Vector3Subtract(pos, cam.position);
+        float distance = Vector3Length(d);
+        if (distance > 42 || Vector3DotProduct(d, forward) <= 0) continue;
+        pos.y += driving ? 1.65f : 2.05f;
+        Hit hit;
+        if (world_ray(cam.position, Vector3Normalize(Vector3Subtract(pos, cam.position)), distance - .45f, &hit)) continue;
+        Vector2 p = GetWorldToScreenEx(pos, cam, w, h);
+        if (p.x < 24*s || p.y < 16*s || p.x > w - 24*s || p.y > h - 12*s) continue;
+        DrawRectangle((int)(p.x - 18*s), (int)(p.y - 4*s), (int)(36*s), (int)(20*s), (Color){12,17,26,235});
+        text(i == 0 ? "HOST" : TextFormat("P%d", i+1), p.x, p.y, 11*s, ACCENT, 1);
+    }
+}
+
 void hud_draw(int w, int h)
 {
     float S = Clamp(fminf(h / 1080.0f, w / 1250.0f), 0.40f, 1.45f);
@@ -1369,6 +1496,7 @@ void hud_draw(int w, int h)
             district_banner(w, h, S);
             crosshair(w, h, S);
             speedo(w, h, S);
+            player_tags(w, h, S);
             if (big_until > game_s) {
                 float age = game_s - big_born, a = Clamp(fminf(age / 0.2f, (big_until - game_s) / 0.5f), 0, 1);
                 text(big_t, w / 2.0f, h * 0.3f, 72 * S, alpha(INK, a), 1);
