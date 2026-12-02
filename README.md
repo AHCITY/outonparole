@@ -33,7 +33,17 @@ A full in-game day takes about seven minutes of active play. All graphics preset
 
 Open **Map** from the pause menu. Drag with the left mouse button to pan, scroll to zoom, double-click a location or road to set a waypoint, and right-click to clear it. Hover over a location icon to see its name. Enable **Show FPS** under Settings to display a live frame-rate counter. The game also supports a gamepad.
 
-The Multiplayer menu is marked **In Development**. The current networking work is an internal local UDP test. See the [v2.2 changes](docs/v2.2.0.md) and [1080p benchmarks](docs/performance-v2.2.md).
+## Multiplayer
+
+Up to eight players can cruise the same city. One player chooses **Multiplayer → Host lobby** and then **Enter city**. Friends on the same network choose **Find LAN lobby**, or **Join by address** and enter the host's IPv4 address. Guests can enter as soon as the host starts. Players are identified by their lobby slots.
+
+Traffic and time of day come from the host. Everyone can walk or drive in the same city. Press **F3** to park a personal car nearby. Use **Pause → Save Game** to save your multiplayer checkpoint and garage on your own device. Solo and multiplayer checkpoints are separate. The city keeps running while a player has a menu open.
+
+Friends on a different internet connection can join a reachable host by address. If the host is behind CGNAT or cannot accept inbound connections, both players can connect to the [private UDP relay](docs/relay.md) using one invite. Relay play requires a reachable server. The game includes the relay software in the source repository.
+
+Story progress, local jobs and garage inventory belong to each player. The shared session is for free roam, with independent missions and local damage.
+
+See the [v2.3 release notes](docs/v2.3.0.md), [v2.2 changes](docs/v2.2.0.md), and [1080p benchmarks](docs/performance-v2.2.md).
 
 ## Screenshots
 
