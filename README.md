@@ -10,9 +10,11 @@ Built in C with raylib. Explore the city on foot or by car, play story missions,
 
 Download the executable for your system from [GitHub Releases](https://github.com/AHCITY/outonparole/releases). On Windows, run the `.exe`. On Linux x64, run `chmod +x OutOnParole-linux-x64` and then `./OutOnParole-linux-x64` from a graphical session. Required game assets are embedded. The [build instructions](docs/build.md) cover Windows, Linux, and macOS.
 
-Choose **New Game** to start at the police station. To create a checkpoint, use **Pause → Save Game**. **Continue** restores saved progress and applies any outstanding hospital or arrest recovery. Graphics and audio settings are saved separately.
+Choose **New Game** to start at the police station. To create a checkpoint, use **Pause â†’ Save Game**. **Continue** restores saved progress and applies any outstanding hospital or arrest recovery. Graphics and audio settings are saved separately.
 
 Look for the garage icon near the police station. Stop nearby and press **G**, then use the arrows and **Enter** to store or retrieve a car. Each save has its own two slots, including vehicle condition, paint, and headlight setting. Double-click the garage icon on the full map for directions.
+
+Stop near any **Respray** marker to change your car’s paint for **$55**. A nearby pursuit can block service.
 
 A full in-game day takes about seven minutes of active play. All graphics presets render at native resolution. Lower presets reduce shadow, lighting, and effects work.
 
@@ -29,7 +31,9 @@ A full in-game day takes about seven minutes of active play. All graphics preset
 | M, Esc or P, F11 | Hold to view the map, pause, fullscreen |
 | F2 | Open the optional sandbox cheat prompt |
 
-Open **Map** from the pause menu. Drag with the left mouse button to pan, scroll to zoom, double-click to set a waypoint, and right-click to clear it. Enable **Show FPS** under Settings to display a live frame-rate counter. The game also supports a gamepad.
+Open **Map** from the pause menu. Drag with the left mouse button to pan, scroll to zoom, double-click a location or road to set a waypoint, and right-click to clear it. Hover over a location icon to see its name. Enable **Show FPS** under Settings to display a live frame-rate counter. The game also supports a gamepad.
+
+The Multiplayer menu is marked **In Development**. The current networking work is an internal local UDP test. See the [v2.2 changes](docs/v2.2.0.md) and [1080p benchmarks](docs/performance-v2.2.md).
 
 ## Screenshots
 
