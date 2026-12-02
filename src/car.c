@@ -38,7 +38,7 @@ static const float gear_frac[5] = { 0.22f, 0.40f, 0.58f, 0.78f, 1.02f };
 typedef struct {
     float steer_s;               // eased steering input, +1 is right
     float wheel_steer;
-    float brake_s, stop_s, body_pitch, body_roll;
+    float brake_s, stop_s, body_pitch, body_roll, pitch_input, roll_input;
     float spin_w[4];
     float prev_c[4];
     float slip[4];
@@ -449,8 +449,8 @@ static void step_car(int ci, float dt)
     float vabs = fabsf(vlong_body);
     bool braking_now = false;
     float vm = tn->vmax * 1.05f;
-    if (reverse) fdrive = -(player ? 0.61f : 0.38f) * tn->accel * mass * brk *
-                          clampf(1 - vabs * vabs / (player ? 145 : 110), 0, 1);
+    if (reverse) fdrive = -(player ? 0.81f : 0.38f) * tn->accel * mass * brk *
+                          clampf(1 - vabs * vabs / (player ? 155 : 110), 0, 1);
     else if (thr > 0.05f && vlong_body > -shift_speed && (player || x->shift_s <= 0.1f)) {
         float f = tn->accel * mass * thr * clampf(1 - vlong_body * vlong_body / (vm * vm), 0, 1);
         float boost = 1 + 0.35f * (1 - x->gear / 4.0f);
@@ -1703,10 +1703,13 @@ void cars_tick(float dt)
         float speed_after = lean ? car_speed(c) : 0;
         bool planted = !x->water && (c->wheel_ground[0] || c->wheel_ground[1]) &&
                        (c->wheel_ground[2] || c->wheel_ground[3]);
-        float pitch = planted ? clampf((speed_before - speed_after) * 0.25f, -0.036f, 0.042f) : 0;
-        float roll = planted ? clampf(c->angvel.y * speed_after * 0.007f, -0.055f, 0.055f) : 0;
-        x->body_pitch += (pitch - x->body_pitch) * fminf(1, 8 * dt);
-        x->body_roll += (roll - x->body_roll) * fminf(1, 8 * dt);
+        float pitch = lean && planted ? clampf((speed_before - speed_after) * 0.25f, -0.033f, 0.038f) : 0;
+        float roll = lean && planted ? clampf(c->angvel.y * speed_after * 0.007f, -0.052f, 0.052f) : 0;
+        // Two non-oscillating stages soften steering impulses and the return to neutral.
+        x->pitch_input = Lerp(x->pitch_input, pitch, 10 * dt);
+        x->roll_input = Lerp(x->roll_input, roll, 8 * dt);
+        x->body_pitch = Lerp(x->body_pitch, x->pitch_input, 7 * dt);
+        x->body_roll = Lerp(x->body_roll, x->roll_input, 7 * dt);
 #ifdef CAR_TEST
         if (getenv("CAR_DBG3") && i == tcar && ticks % 30 == 0) printf("dv/dt %.2f speed %.1f\n", (c->vel.z - vb.z) / dt + (c->vel.x - vb.x) / dt, car_speed(c));
 #endif

@@ -346,6 +346,32 @@ static void save_shot(RenderTexture2D rt)
     printf("shot %s at %.2f s\n", path, game_s);
 }
 
+static bool show_loading;
+
+bool hud_loading(const char *stage, int completed)
+{
+    if (!show_loading) return false;
+    static double last_draw;
+    static int last_stage = -1;
+    double now = GetTime();
+    if (last_stage == completed && now - last_draw < 1.0 / 30) return true;
+    last_stage = completed;
+    last_draw = now;
+    int w = GetScreenWidth(), h = GetScreenHeight();
+    int title = (int)Clamp(h / 13, 19, 68), font = (int)Clamp(h / 37, 11, 24);
+    int x = w / 10, y = h * 2 / 3, width = w * 2 / 5;
+    Color amber = {255, 163, 68, 255};
+    BeginDrawing();
+    ClearBackground((Color){15, 19, 32, 255});
+    DrawText("OUT ON PAROLE", x, y - title - font, title, (Color){240, 236, 223, 255});
+    DrawRectangle(x, y, width, 3, (Color){70, 75, 91, 255});
+    DrawRectangle(x, y, width * completed / 8, 3, amber);
+    DrawText(stage, x, y + font, font, amber);
+    EndDrawing();
+    if (WindowShouldClose()) { CloseWindow(); exit(0); }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     uint32_t seed = 1;
@@ -406,19 +432,25 @@ int main(int argc, char **argv)
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(offscreen ? 960 : w, offscreen ? 540 : h, "Out on Parole");
     if (!IsWindowReady()) return 1;
+    show_loading = !offscreen && !hidden;
+    SetExitKey(KEY_NULL);
+    hud_loading("Loading models", 0);
     game_icon();
     SetWindowMinSize(480, 270);
     if (fullscreen) ToggleBorderlessWindowed();
-    SetExitKey(KEY_NULL);
 
     rng = seed * 2654435761u + 1;
     assets_load();
+    hud_loading("Preparing renderer", 1);
     render_init();
     audio_set_paused(!offscreen);
     audio_init();
     world_build(seed);
+    hud_loading("Preparing City Map", 7);
     garage_init(progress, seed);
     if (!offscreen) hud_prepare();
+    hud_loading("Starting traffic", 8);
+    show_loading = false;
     day_hours = hours >= 0 && hours < 24 ? hours : 17.5f;
     respawn(police_pos);
     for (int i = 0; i < 40; i++) tick(&(Input){0}); // let traffic and people spread out

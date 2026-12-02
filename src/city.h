@@ -46,6 +46,7 @@ void world_cull(Matrix vp, Vector3 center, float radius);
 bool world_sphere_visible(Vector3 center, float radius);
 void world_draw_part(int part);
 void world_frame(void);
+const Vector4 *render_lamps(int *count);
 int  world_lamps(Vector3 near, Vector4 *out, int max);
 void fx_lamp_glow(Vector3 p, Vector3 rgb, float radius, float intensity);
 void world_signal_glows(Vector3 eye);

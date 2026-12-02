@@ -121,6 +121,8 @@ extern Shop *shops; extern int nshops;
 extern Vector3 hospital_pos, police_pos, garage_pos;
 
 void world_build(uint32_t seed);
+Vector3 world_service_site(Vector3 area);
+bool hud_loading(const char *stage, int completed);
 void world_tick(float dt);                      // traffic lights
 int  light_state(int light);                    // 0 green, 1 yellow, 2 red, for traffic on that light
 bool walk_light_ok(int light);                  // pedestrians may cross

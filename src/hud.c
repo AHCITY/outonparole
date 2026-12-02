@@ -339,10 +339,11 @@ static const char *district(Vector3 p)
 
 static struct { Vector3 p; int kind; } marks[MAX_MARKERS];   // kind is stored plus one, 0 is empty
 static char objective[72];
-static const char mk_glyph[MK_COUNT][2] = { "M", "", "G", "R", "E", "?", "G" };
-static const Color mk_col[MK_COUNT] = {
+enum { MK_POLICE = MK_COUNT, MK_HOSPITAL, MK_STORE, MK_STORE_CLOSED };
+static const Color mk_col[] = {
     { 255, 153, 51, 255 }, { 255, 214, 64, 255 }, { 120, 200, 140, 255 },
     { 190, 120, 230, 255 }, { 80, 190, 230, 255 }, { 238, 240, 244, 255 }, { 112, 217, 204, 255 },
+    { 115, 165, 255, 255 }, { 246, 242, 232, 255 }, { 255, 179, 86, 255 }, { 143, 137, 123, 255 },
 };
 
 // Shared by both maps. Lane links include the curved connectors across intersections.
@@ -507,17 +508,48 @@ void hud_objective(const char *t)
 
 static void blip(Vector2 p, int kind, float r, float S)
 {
-    DrawCircleV(p, r + 1.5f * S, (Color){ 8, 10, 14, 235 });
+    Color ink = mk_col[kind], dark = {12, 16, 24, 255};
+    DrawCircleV(p, r + 1.3f * S, dark);
     if (kind == MK_TARGET) { route_pin(p, r * 1.16f); return; }
     if (kind == MK_GARAGE) {
-        DrawRectangleV((Vector2){p.x-r, p.y-r*.52f}, (Vector2){2*r, 1.45f*r}, mk_col[kind]);
+        DrawRectangleV((Vector2){p.x-r, p.y-r*.52f}, (Vector2){2*r, 1.45f*r}, ink);
         DrawTriangle((Vector2){p.x-r, p.y-r*.52f}, (Vector2){p.x+r, p.y-r*.52f},
-                     (Vector2){p.x, p.y-r*1.13f}, mk_col[kind]);
-        DrawRectangleV((Vector2){p.x-r*.50f, p.y-r*.15f}, (Vector2){r, r}, (Color){19, 32, 42, 255});
+                     (Vector2){p.x, p.y-r*1.13f}, ink);
+        DrawRectangleV((Vector2){p.x-r*.50f, p.y-r*.15f}, (Vector2){r, r}, dark);
         return;
     }
-    DrawCircleV(p, r, mk_col[kind]);
-    text(mk_glyph[kind], p.x, p.y - r * 0.55f, r * 1.1f, (Color){ 12, 14, 18, 255 }, 1);
+    DrawCircleV(p, r, ink);
+    switch (kind) {
+    case MK_POLICE: shield(p, .50f*r, .60f*r, dark, dark, true); break;
+    case MK_HOSPITAL: cross(p, .56f*r, .29f*r, dark); break;
+    case MK_MISSION:
+        DrawLineEx((Vector2){p.x-.42f*r,p.y+.54f*r}, (Vector2){p.x-.42f*r,p.y-.56f*r}, .21f*r, dark);
+        DrawTriangle((Vector2){p.x-.42f*r,p.y-.56f*r}, (Vector2){p.x-.42f*r,p.y+.09f*r},
+                     (Vector2){p.x+.54f*r,p.y-.29f*r}, dark);
+        break;
+    case MK_RESPRAY:
+        DrawRectangleV((Vector2){p.x-.49f*r,p.y-.45f*r}, (Vector2){.71f*r,.33f*r}, dark);
+        DrawLineEx((Vector2){p.x-.27f*r,p.y-.2f*r}, (Vector2){p.x-.45f*r,p.y+.50f*r}, .24f*r, dark);
+        DrawCircleV((Vector2){p.x+.46f*r,p.y-.12f*r}, .13f*r, dark);
+        DrawCircleV((Vector2){p.x+.54f*r,p.y+.26f*r}, .12f*r, dark);
+        break;
+    case MK_EXPORT:
+        DrawRectangleLinesEx((Rectangle){p.x-.54f*r,p.y-.34f*r,1.08f*r,.78f*r}, .17f*r, dark);
+        DrawLineEx((Vector2){p.x,p.y-.34f*r}, (Vector2){p.x,p.y+.32f*r}, .18f*r, dark);
+        break;
+    case MK_STASH:
+        diamond(p, .48f*r, dark);
+        break;
+    case MK_STORE: case MK_STORE_CLOSED:
+        DrawRectangleV((Vector2){p.x-.48f*r,p.y-.14f*r}, (Vector2){.96f*r,.58f*r}, dark);
+        DrawRectangleV((Vector2){p.x-.58f*r,p.y-.50f*r}, (Vector2){1.16f*r,.24f*r}, dark);
+        DrawRectangleV((Vector2){p.x+.09f*r,p.y+.02f*r}, (Vector2){.19f*r,.37f*r}, ink);
+        break;
+    default:
+        DrawRectangleLinesEx((Rectangle){p.x-.59f*r,p.y-.34f*r,1.18f*r,.75f*r}, .15f*r, dark);
+        cross(p, .29f*r, .15f*r, dark);
+        break;
+    }
 }
 
 static void beacons(int w, int h, float S)
@@ -633,9 +665,9 @@ static void radar(int w, int h, float S)
 
     for (int i = 0; i < nshops; i++) {
         Vector2 p = to_screen(&v, shops[i].door);
-        if (!INSIDE(p, 8 * S)) continue;
+        if (!INSIDE(p, 10 * S)) continue;
         bool cool = game_s - shops[i].robbed_at < 300;
-        text("$", p.x, p.y - 5 * S, 10 * S, cool ? alpha(DIM, 0.7f) : ACCENT, 1);
+        blip(p, cool ? MK_STORE_CLOSED : MK_STORE, 6.6f * S, S);
     }
     PickView pk[96];
     int np = pickups_view(pk, 96);
@@ -652,9 +684,7 @@ static void radar(int w, int h, float S)
         Vector2 p = to_screen(&v, places[i]);
         float d = Vector2Distance(p, c);
         if (d > R - 10 * S) p = Vector2Add(c, Vector2Scale(Vector2Subtract(p, c), (R - 10 * S) / d));
-        DrawCircleV(p, 7 * S, (Color){ 8, 10, 14, 230 });
-        if (i == 0) shield(p, 4 * S, 4.6f * S, COPBLUE, COPBLUE, true);
-        else cross(p, 4 * S, 2.4f * S, INK);
+        blip(p, MK_POLICE + i, 6.6f * S, S);
     }
 
     for (int i = 0; i < MAX_MARKERS; i++) {
@@ -663,7 +693,7 @@ static void radar(int w, int h, float S)
         Vector2 p = to_screen(&v, marks[i].p);
         float d = Vector2Distance(p, c);
         if (d > R - 10 * S) p = Vector2Add(c, Vector2Scale(Vector2Subtract(p, c), (R - 10 * S) / d));
-        blip(p, kind, 5.5f * S, S);
+        blip(p, kind, 6.6f * S, S);
     }
 
     CopView cv[40];
@@ -921,7 +951,7 @@ static void end_card(int w, int h, float S)
     text(dead ? "Patched up at Mercy General" : "Released from the Civic Center", w / 2.0f, ty + size + 96 * S, 17 * S, alpha(DIM, k2), 1);
 }
 
-enum { MENU_ROOT, MENU_SETTINGS, MENU_CONTROLS, MENU_CREDITS, MENU_MAP, MENU_CHEAT };
+enum { MENU_ROOT, MENU_SETTINGS, MENU_CONTROLS, MENU_CREDITS, MENU_MAP, MENU_CHEAT, MENU_MULTI };
 static int menu_page, menu_row, map_back;
 static float map_zoom = 1;
 static float map_zoom_goal = 1;
@@ -929,10 +959,12 @@ static Vector3 map_pan;
 static Vector2 map_press, map_click;
 static bool map_drag, map_pressed;
 static double map_clicked;
+static int map_hover = -1, map_leaving = -1;
+static float hover_scale, leaving_scale;
 bool show_fps;
 static char cheat_code[12];
 static int cheat_len;
-static const char *const title_rows[] = { "Continue", "New game", "Settings", "Controls", "Credits", "Quit game" };
+static const char *const title_rows[] = { "Continue", "New game", "Settings", "Controls", "Credits", "Multiplayer", "Quit game" };
 static const char *const pause_rows[] = { "Resume", "Save game", "Map", "Settings", "Controls", "Return to main menu" };
 static const char *const setting_rows[] = { "Graphics", "Master volume", "Vehicle volume", "Sound effects",
                                             "Camera distance", "Display", "Show FPS", "Map", "Back" };
@@ -973,6 +1005,30 @@ static void open_map(void)
     map_pan = map_player();
     map_drag = map_pressed = false;
     map_clicked = -1;
+    map_hover = map_leaving = -1;
+    hover_scale = leaving_scale = 0;
+}
+
+static View map_view(int w, int h, Rectangle area, bool interactive)
+{
+    return (View){ {w * .5f, h * .5f}, area.width * (interactive ? map_zoom : 1) / MAP_M,
+                   interactive ? map_pan : (Vector3){0}, {0,0,1}, {-1,0,0} };
+}
+
+static bool map_icon(int i, Vector3 *at)
+{
+    if (i < MAX_MARKERS) {
+        if (!marks[i].kind || marks[i].kind == MK_STASH + 1) return false;
+        *at = marks[i].p;
+    } else if (i < MAX_MARKERS + 2) *at = i == MAX_MARKERS ? police_pos : hospital_pos;
+    else *at = shops[i - MAX_MARKERS - 2].door;
+    return true;
+}
+
+static float map_icon_radius(int i, float S, bool interactive)
+{
+    float scale = !interactive ? 0 : i == map_hover ? hover_scale : i == map_leaving ? leaving_scale : 0;
+    return (9.6f + 1.62f * scale) * S;
 }
 
 static void map_input(int w, int h)
@@ -991,6 +1047,7 @@ static void map_input(int w, int h)
         map_pan.x += change * offset.x;
         map_pan.z += change * offset.y;
     }
+    if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) && !map_pressed) map_drag = false;
     if (inside && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         map_pressed = true;
         map_drag = false;
@@ -1003,6 +1060,32 @@ static void map_input(int w, int h)
     float range = MAP_M * (0.5f - 0.28f / map_zoom);
     map_pan.x = Clamp(map_pan.x + pan.x / scale, -range, range);
     map_pan.z = Clamp(map_pan.z + pan.y / scale, -range, range);
+    float ui_scale = Clamp(fminf(h / 1080.0f, w / 1250.0f), .40f, 1.45f);
+    View v = map_view(w, h, r, true);
+    int next = -1;
+    float best = 0;
+    if (inside && !map_drag) {
+        for (int i = 0; i < MAX_MARKERS + 2 + nshops; i++) {
+            Vector3 at;
+            if (!map_icon(i, &at)) continue;
+            Vector2 pos = to_screen(&v, at);
+            float d2 = Vector2DistanceSqr(pos, m);
+            float radius = (i == map_hover ? 15.6f : 12) * ui_scale;
+            if (!CheckCollisionPointRec(pos, r) || d2 > radius * radius) continue;
+            if (i == map_hover) { next = i; break; }
+            if (next < 0 || d2 < best) { next = i; best = d2; }
+        }
+    }
+    if (next != map_hover) {
+        float next_scale = next == map_leaving ? leaving_scale : 0;
+        map_leaving = map_hover;
+        leaving_scale = hover_scale;
+        map_hover = next;
+        hover_scale = next_scale;
+    }
+    float step = 1 - expf(-15 * GetFrameTime());
+    hover_scale = Lerp(hover_scale, 1, step);
+    leaving_scale = Lerp(leaving_scale, 0, step);
     bool double_click = false;
     if (map_pressed && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
         double now = GetTime();
@@ -1015,9 +1098,7 @@ static void map_input(int w, int h)
     }
     if (double_click) {
         Vector3 at = {map_pan.x - (m.x - w * .5f) / scale, 0, map_pan.z - (m.y - h * .5f) / scale};
-        if (Vector2Distance(m, (Vector2){w*.5f-(garage_pos.x-map_pan.x)*scale,
-                                        h*.5f-(garage_pos.z-map_pan.z)*scale}) < 13)
-            at = garage_pos;
+        if (map_hover >= 0) map_icon(map_hover, &at);
         int lane = nearest_lane(at, 60);
         if (lane >= 0) {
             waypoint = road_projection(at, lanes[lane].a, lanes[lane].b);
@@ -1060,7 +1141,7 @@ int hud_menu_update(int w, int h)
         else if (mode == MODE_PAUSE) return MENU_PLAY;
         return MENU_NONE;
     }
-    int count = menu_page == MENU_ROOT ? 6 : menu_page == MENU_SETTINGS ? 9 : 1;
+    int count = menu_page == MENU_ROOT ? (mode == MODE_TITLE ? 7 : 6) : menu_page == MENU_SETTINGS ? 9 : 1;
     if (IsKeyPressed(KEY_UP) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_UP)))
         menu_row = (menu_row + count - 1) % count;
     if (IsKeyPressed(KEY_DOWN) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)))
@@ -1103,7 +1184,8 @@ int hud_menu_update(int w, int h)
     if (mode == MODE_TITLE) {
         if (menu_row == 0) return continue_available ? MENU_CONTINUE : MENU_NONE;
         if (menu_row == 1) return MENU_NEW;
-        if (menu_row == 5) return MENU_QUIT;
+        if (menu_row == 6) return MENU_QUIT;
+        if (menu_row == 5) { menu_page = MENU_MULTI; menu_row = 0; return MENU_NONE; }
         menu_page = menu_row - 1;
     } else {
         if (menu_row == 0) return MENU_PLAY;
@@ -1128,13 +1210,13 @@ static void menu_screen(int w, int h)
         text("OUT ON", x, h * 0.13f, 23*s, ACCENT, 0);
         text("PAROLE", x, h * 0.20f, 57*s, INK, 0);
     } else {
-        static const char *const headings[] = { "Paused", "Settings", "Controls", "Credits", "Map", "Cheats" };
+        static const char *const headings[] = { "Paused", "Settings", "Controls", "Credits", "Map", "Cheats", "Multiplayer" };
         text(headings[menu_page], x, h * 0.16f, 38*s, INK, 0);
     }
     DrawRectangle((int)x, (int)(h * 0.34f), (int)(58*s), (int)fmaxf(1, 3*s), ACCENT);
 
     const char *const *rows = menu_page == MENU_SETTINGS ? setting_rows : main_menu ? title_rows : pause_rows;
-    int count = menu_page == MENU_ROOT ? 6 : menu_page == MENU_SETTINGS ? 9 : 1;
+    int count = menu_page == MENU_ROOT ? (mode == MODE_TITLE ? 7 : 6) : menu_page == MENU_SETTINGS ? 9 : 1;
     if (menu_page == MENU_CHEAT) {
         text(cheat_len ? cheat_code : "_", x, h * .43f, 25*s, ACCENT, 0);
         text("CAR / SEDAN / PICKUP / REPAIR / UPRIGHT", x, h * .54f, 11*s, INK, 0);
@@ -1154,6 +1236,10 @@ static void menu_screen(int w, int h)
             text(controls[i][0], x, y, 12*s, ACCENT, 0);
             text(controls[i][1], x + 148*s, y, 12*s, INK, 0);
         }
+    } else if (menu_page == MENU_MULTI) {
+        text("IN DEVELOPMENT", x, h * .43f, 19*s, ACCENT, 0);
+        text("Local connection tests are underway.", x, h * .51f, 12*s, INK, 0);
+        text("Online play is not available yet.", x, h * .57f, 12*s, DIM, 0);
     } else if (menu_page == MENU_CREDITS) {
         text("Game by shaydex-codes", x, h * 0.43f, 14*s, INK, 0);
         text("Fork development by AHCITY", x, h * 0.49f, 14*s, ACCENT, 0);
@@ -1197,16 +1283,14 @@ static void full_map(int w, int h, float S)
     DrawRectangle(0, 0, w, h, (Color){ 4, 5, 8, 215 });
     bool interactive = mode == MODE_PAUSE;
     Rectangle r = map_area(w, h);
-    Vector3 f = { 0, 0, 1 };
-    View v = { { w / 2.0f, h / 2.0f }, r.width * (interactive ? map_zoom : 1) / MAP_M,
-               interactive ? map_pan : (Vector3){0}, f, { -f.z, 0, f.x } };
+    View v = map_view(w, h, r, interactive);
     BeginScissorMode((int)r.x, (int)r.y, (int)r.width, (int)r.height);
     map_rect(&v, r);
     route_draw(&v, 0, S);
     for (int i = 0; i < nshops; i++) {
         Vector2 p = to_screen(&v, shops[i].door);
         bool cool = game_s - shops[i].robbed_at < 300;
-        text("$", p.x, p.y - 6 * S, 12 * S, cool ? alpha(DIM, 0.7f) : ACCENT, 1);
+        blip(p, cool ? MK_STORE_CLOSED : MK_STORE, map_icon_radius(MAX_MARKERS + 2 + i, S, interactive), S);
     }
     PickView pk[96];
     int np = pickups_view(pk, 96);
@@ -1220,14 +1304,13 @@ static void full_map(int w, int h, float S)
     Vector3 places[2] = { police_pos, hospital_pos };
     for (int i = 0; i < 2; i++) {
         Vector2 p = to_screen(&v, places[i]);
-        DrawCircleV(p, 10 * S, (Color){ 8, 10, 14, 235 });
-        if (i == 0) shield(p, 5.5f * S, 6.2f * S, COPBLUE, COPBLUE, true);
-        else cross(p, 5.5f * S, 3 * S, INK);
+        blip(p, MK_POLICE + i, map_icon_radius(MAX_MARKERS + i, S, interactive), S);
         text(i == 0 ? "Police" : "Hospital", p.x, p.y + 14 * S, 12 * S, INK, 1);
     }
     for (int i = 0; i < MAX_MARKERS; i++) {
         int kind = marks[i].kind - 1;
-        if (kind >= 0 && kind != MK_STASH) blip(to_screen(&v, marks[i].p), kind, 8 * S, S);
+        if (kind >= 0 && kind != MK_STASH)
+            blip(to_screen(&v, marks[i].p), kind, map_icon_radius(i, S, interactive), S);
     }
     CopView cv[40];
     int nc = cops_view(cv, 40);
@@ -1251,7 +1334,15 @@ static void full_map(int w, int h, float S)
     EndScissorMode();
     DrawRectangleLinesEx(r, 2 * S, alpha(INK, 0.5f));
     text("MAP", r.x, r.y - 30 * S, 20 * S, INK, 0);
-    text(district(pp), r.x + r.width, r.y - 28 * S, 17 * S, DIM, 2);
+    static const char *const labels[] = {
+        "Mission", "Destination", "Pawn Kings", "Respray", "Export", "Stash", "Garage", "Police", "Hospital", "Shop"
+    };
+    const char *label = district(pp);
+    if (interactive && map_hover >= 0) {
+        if (map_hover < MAX_MARKERS && marks[map_hover].kind) label = labels[marks[map_hover].kind - 1];
+        else if (map_hover >= MAX_MARKERS) label = labels[MK_POLICE + (int)fminf(map_hover - MAX_MARKERS, 2)];
+    }
+    text(label, r.x + r.width, r.y - 28 * S, 17 * S, DIM, 2);
     if (interactive) text("Wheel zoom / Drag map / Double-click waypoint / Right click clear / Esc back",
                           w * .5f, r.y + r.height + 12*S, fminf(13*S, w/480.0f), DIM, 1);
 }

@@ -3,18 +3,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #ifdef _WIN32
 // native threads: pulling in winpthreads for one fork/join costs 20 KB
 typedef struct { void *(*fn)(void *); void *arg; void *h; } Thread;
 __declspec(dllimport) void *__stdcall CreateThread(void *, size_t, unsigned long (__stdcall *)(void *), void *, unsigned long, unsigned long *);
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *, unsigned long);
 static unsigned long __stdcall thread_main(void *p) { Thread *t = p; t->fn(t->arg); return 0; }
-static void thread_start(Thread *t, void *(*fn)(void *), void *arg) { t->fn = fn; t->arg = arg; t->h = CreateThread(0, 0, thread_main, t, 0, 0); }
-static void thread_join(Thread *t) { WaitForSingleObject(t->h, 0xFFFFFFFF); }
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+static bool thread_start(Thread *t, void *(*fn)(void *), void *arg)
+{
+    *t = (Thread){fn, arg, NULL};
+    t->h = CreateThread(0, 0, thread_main, t, 0, 0);
+    return t->h != NULL;
+}
+static void thread_join(Thread *t) { WaitForSingleObject(t->h, 0xFFFFFFFF); CloseHandle(t->h); }
 #else
 #include <pthread.h>
 typedef pthread_t Thread;
-static void thread_start(Thread *t, void *(*fn)(void *), void *arg) { pthread_create(t, NULL, fn, arg); }
+static bool thread_start(Thread *t, void *(*fn)(void *), void *arg) { return pthread_create(t, NULL, fn, arg) == 0; }
 static void thread_join(Thread *t) { pthread_join(*t, NULL); }
 #endif
 
@@ -693,6 +700,8 @@ static void paint_sign_sheet(uint8_t *dst, int sheet)
 
 typedef struct { uint8_t *data; int from, to; } Job;
 
+static atomic_int painting;
+
 static void *paint_job(void *arg)
 {
     Job *j = arg;
@@ -708,6 +717,7 @@ static void *paint_job(void *arg)
                 q[2] = (uint8_t)(sat(c[2]) * 255 + 0.5f); q[3] = (uint8_t)(sat(c[3]) * 255 + 0.5f);
             }
     }
+    atomic_fetch_sub(&painting, 1);
     return NULL;
 }
 
@@ -720,11 +730,16 @@ static void texture_build(void)
     enum { NT_THREADS = 6 };
     Thread th[NT_THREADS];
     Job jobs[NT_THREADS];
+    bool started[NT_THREADS];
+    atomic_store(&painting, NT_THREADS);
     for (int t = 0; t < NT_THREADS; t++) {
         jobs[t] = (Job){ data, t * NDEFS / NT_THREADS, (t + 1) * NDEFS / NT_THREADS };
-        thread_start(&th[t], paint_job, &jobs[t]);
+        started[t] = thread_start(&th[t], paint_job, &jobs[t]);
+        if (!started[t]) paint_job(&jobs[t]);
     }
-    for (int t = 0; t < NT_THREADS; t++) thread_join(&th[t]);
+    while (atomic_load(&painting) > 0 && hud_loading("Building city textures", 2))
+        WaitTime(.016);
+    for (int t = 0; t < NT_THREADS; t++) if (started[t]) thread_join(&th[t]);
     for (int s = 0; s < 4; s++) paint_sign_sheet(data + (size_t)(L_SIGN0 + s) * TS * TS * 4, s);
 
     glGenTextures(1, &world_tex);
@@ -3157,19 +3172,37 @@ void world_draw(int pass)
 
 // ---------------------------------------------------------------- build
 
+Vector3 world_service_site(Vector3 area)
+{
+    Vector3 best = area;
+    float distance = 120 * 120;
+    for (int i = 0; i < ngarages; i++) {
+        Vector3 door = garages[i];
+        float d = Vector3DistanceSqr(door, area);
+        if (d >= distance || Vector3DistanceSqr(door, garage_pos) < 70 * 70 || nearest_lane(door, 25) < 0) continue;
+        best = door;
+        distance = d;
+    }
+    return best;
+}
+
 void world_build(uint32_t seed)
 {
     (void)seed;
     M_STEEL = M(L_METAL, 0x9aa0a6); M_BLACK = M(L_PLAIN, 0x202224); M_DARK = M(L_PLAIN, 0x3a3e42);
+    hud_loading("Building city textures", 2);
     texture_build();
+    hud_loading("Building streets", 3);
     make_grid();
     build_terrain();
     build_water();
     build_roads();
     build_sidewalks();
     for (int i = 0; i < ngx; i++) for (int j = 0; j < ngz; j++) build_signals(i, j);
+    hud_loading("Building neighborhoods", 4);
     build_blocks();
     build_outside();
+    hud_loading("Connecting roads and sidewalks", 5);
     build_lanes();
     build_walk();
     grids_build();
@@ -3185,6 +3218,7 @@ void world_build(uint32_t seed)
         int node = nearest_walk(Vector3Add(police_pos, V3(0, 0, 75)), 40);
         if (node >= 0) garage_pos = walk[node].p;
     }
+    hud_loading("Uploading city geometry", 6);
     upload();
     for (int g = 0; g < 256; g++) sig_off[g] = rf(0, 33);
     sig_update();

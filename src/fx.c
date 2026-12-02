@@ -592,8 +592,8 @@ void fx_draw(int pass)
     draw_parts(true);
     draw_tracers();
     if (r_night > .02f) {
-        Vector4 lamps[32];
-        int n = world_lamps(cam.position, lamps, 16 + render_quality * 8);
+        int n;
+        const Vector4 *lamps = render_lamps(&n);
         for (int i = 0; i < n; i++) {
             // Lamp positions used by the lighting shader are 30 cm below the
             // housing origin. The lens is 10.5 cm below that origin.

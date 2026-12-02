@@ -8,7 +8,7 @@
 #include "save.h"
 #include <string.h>
 
-enum { SL_MISSION, SL_TARGET, SL_TARGET2, SL_SHOP, SL_RESPRAY, SL_EXPORT, SL_TAXI, SL_STASH = 15 };
+enum { SL_MISSION, SL_TARGET, SL_TARGET2, SL_SHOP, SL_RESPRAY, SL_EXPORT, SL_TAXI, SL_RESPRAY_NORTH, SL_RESPRAY_WEST, SL_STASH = 15 };
 
 static float dxz(Vector3 a, Vector3 b) { return hypotf(a.x - b.x, a.z - b.z); }
 
@@ -36,7 +36,7 @@ static Vector3 walk_at(float x, float z)
 
 Vector3 export_pos(void) { return lane_mid(-202, 406); }
 Vector3 walt_pos(void) { return walk_at(-328, -71); }
-static Vector3 respray_pos(void) { return lane_mid(145, -65); }
+static Vector3 spray_points[3];
 
 bool curb_spot(Vector3 near, Vector3 *spot, float *yaw)
 {
@@ -111,21 +111,31 @@ static void respray_tick(float dt)
 {
     spray_cd -= dt;
     int ci;
-    Vector3 g = respray_pos();
-    if (!driving(&ci) || dxz(cars[ci].pos, g) > 6 || spray_cd > 0) return;
+    static int serviced_car = -1;
+    int site = -1;
+    if (driving(&ci)) {
+        for (int i = 0; i < 3; i++)
+            if (dxz(cars[ci].pos, spray_points[i]) < 7) { site = i; break; }
+    }
+    if (site < 0) { serviced_car = -1; return; }
+    if (serviced_car == ci || spray_cd > 0 || fabsf(car_speed(&cars[ci])) > 2.0f) return;
     spray_cd = 4;
     char m[56];
-    if (heat == 0) { spray_cd = 12; hud_msg("Paint is fine. Come back wanted.", 3); return; }
     CopView cv[40];
     int nc = cops_view(cv, 40);
     for (int i = 0; i < nc; i++) if (dxz(cv[i].pos, cars[ci].pos) < 25) { hud_msg("Cops are right behind you. Not here.", 3); return; }
-    int fee = 100 + 100 * heat;
+    const int fee = 55;
     if (cash < fee) { snprintf(m, sizeof m, "Respray is $%d. You have $%d.", fee, cash); hud_msg(m, 3); return; }
     cash -= fee;
     static const Color paints[] = { { 40, 70, 150, 255 }, { 190, 190, 195, 255 }, { 30, 30, 34, 255 }, { 200, 150, 40, 255 },
                                     { 60, 120, 80, 255 }, { 150, 40, 50, 255 } };
-    cars[ci].paint = paints[rnd() % 6];
-    snprintf(m, sizeof m, "New paint, $%d. Nobody saw anything.", fee);
+    Color old = cars[ci].paint;
+    unsigned idx = rnd() % (sizeof paints / sizeof *paints);
+    if (old.r == paints[idx].r && old.g == paints[idx].g && old.b == paints[idx].b)
+        idx = (idx + 1) % (sizeof paints / sizeof *paints);
+    cars[ci].paint = paints[idx];
+    serviced_car = ci;
+    snprintf(m, sizeof m, "Resprayed for $%d.", fee);
     hud_msg(m, 3.5f);
     sfx(S_CASH, cars[ci].pos, 0.7f, 1);
     heat_clear();
@@ -568,7 +578,15 @@ void jobs_tick(const Input *in, float dt)
     if (!ready) {
         ready = true;
         shop_init();
-        marker_set(SL_RESPRAY, respray_pos(), MK_RESPRAY);
+        static const Vector3 districts[] = {{145, 0, -65}, {-355, 0, -340}, {266, 0, 322}};
+        for (int i = 0; i < 3; i++) {
+            Vector3 door = world_service_site(districts[i]);
+            float yaw;
+            if (!curb_spot(door, &spray_points[i], &yaw)) spray_points[i] = lane_mid(districts[i].x, districts[i].z);
+        }
+        marker_set(SL_RESPRAY, spray_points[0], MK_RESPRAY);
+        marker_set(SL_RESPRAY_NORTH, spray_points[1], MK_RESPRAY);
+        marker_set(SL_RESPRAY_WEST, spray_points[2], MK_RESPRAY);
         marker_set(SL_EXPORT, export_pos(), MK_EXPORT);
         stash_init();
     }
