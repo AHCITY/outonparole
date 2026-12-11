@@ -5,6 +5,7 @@
 #include "ped.h"
 #include "city.h"
 #include "combat.h"
+#include "multi.h"
 
 const Weapon weapons[W_COUNT] = {
     [W_FIST]    = { "Fists",   12, 2.4f,  0,      1.7f, 0,  1, 0 },
@@ -276,6 +277,7 @@ bool fire_weapon(int pi, Vector3 from, Vector3 dir)
         Hit h;
         bool hit = shoot_ray(from, d, w->range, pi, p->car, &h);
         bool hd = head_hit;
+        if (me && k == 0) multi_fire(from, d, hit ? h.t : w->range);
         Vector3 end = hit ? h.p : Vector3Add(from, Vector3Scale(d, w->range));
         if (!tracer_done && (p->weapon == W_SMG ? shot_count % 3 == 0 : rnd() % 100 < 45)) {
             fx_tracer(from, end);

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ped.h"
+#include "multi.h"
 
 Ped peds[MAX_PEDS];
 
@@ -137,7 +138,7 @@ static void seat_update(int i, float dt)
     Priv *v = &pv[i];
     Car *c = &cars[p->car];
     const CarModel *m = &car_models[c->model];
-    Vector3 seat = Vector3Transform((Vector3){ m->seat.x, m->seat.y - SEAT_DROP, m->seat.z }, car_matrix(c));
+    Vector3 seat = Vector3Transform((Vector3){ p->seat == 1 ? -m->seat.x : m->seat.x, m->seat.y - SEAT_DROP, m->seat.z }, car_matrix(c));
     v->sit = fminf(1, v->sit + dt / 0.22f);
     float k = v->sit * v->sit * (3 - 2 * v->sit);
     p->pos = Vector3Lerp(v->sit_from, seat, k);
@@ -310,6 +311,11 @@ static void leave_car(int i, bool panic)
     int ci = p->car;
     Car *c = &cars[ci];
     Vector3 d = door_world(ci, 0.7f);
+    bool passenger = i == PLAYER && p->seat == 1;
+    if (passenger) {
+        Vector3 lateral = Vector3RotateByQuaternion((Vector3){car_models[c->model].size.x + 1.4f,0,0}, c->rot);
+        d = Vector3Add(d, car_models[c->model].seat.x >= 0 ? Vector3Negate(lateral) : lateral);
+    }
     d.y = ground_y(d.x, d.z);
     world_push(&d, 0.32f, 1.75f);
     float spd = fabsf(car_speed(c));
@@ -318,14 +324,17 @@ static void leave_car(int i, bool panic)
     p->yaw = car_yaw(c);
     if (c->driver == i) c->driver = -1;
     p->car = -1;
+    p->seat = 0;
     v->exit_cd = 0.5f;
     v->grounded = true; v->vy = 0; v->sit = 0;
     v->last_pos = d;
     anim_to(i, A_IDLE, 0);
     if (i == PLAYER) {
-        c->throttle = c->brake = c->steer = 0;
-        c->handbrake = spd < 3;
-        c->horn = false;
+        if (!passenger) {
+            c->throttle = c->brake = c->steer = 0;
+            c->handbrake = spd < 3;
+            c->horn = false;
+        }
         p->state = PS_IDLE;
         if (spd > 7) {
             p->state = PS_EXITING;
@@ -396,8 +405,22 @@ static void board(int i)
     sfx(S_DOOR, p->pos, 0.6f, 1);
 }
 
+void ped_board_passenger(int car)
+{
+    Ped *p = &peds[PLAYER];
+    Priv *v = &pv[PLAYER];
+    if (p->car == car && p->seat == 1) return;
+    v->sit_from = p->pos;
+    v->sit = 0;
+    p->car = car;
+    p->seat = 1;
+    p->state = PS_IN_CAR;
+    p->aiming = false;
+}
+
 static void try_enter(int i)
 {
+    if (i == PLAYER && multi_ride()) return;
     Ped *p = &peds[i];
     Priv *v = &pv[i];
     int ci = car_near(p->pos, DOOR_REACH_M);
@@ -513,6 +536,7 @@ static void player_foot(const Input *in, float dt)
     hv.x = p->vel.x; hv.z = p->vel.z;
     bool bumped = world_push(&p->pos, 0.32f, 1.75f);
     bumped |= cars_push(&p->pos, 0.35f);
+    if (multi_player_push(&p->pos)) { bumped = true; world_push(&p->pos, .32f, 1.75f); }
 
     if ((in->hit & BTN_JUMP) && v->grounded && !v->crouch && !water) {
         v->vy = JUMP_MS;
@@ -579,6 +603,11 @@ static void player_car(const Input *in, float dt)
     Priv *v = &pv[PLAYER];
     Car *c = &cars[p->car];
     seat_update(PLAYER, dt);
+    if (p->seat == 1) {
+        anim_to(PLAYER, A_DRIVE, 0);
+        if ((in->hit & BTN_ENTER) && v->sit > .5f) multi_leave_ride();
+        return;
+    }
     c->steer = in->mx;
     c->throttle = fmaxf(in->my, 0);
     c->brake = fmaxf(-in->my, 0);
@@ -1009,6 +1038,7 @@ static void player_init(void)
 
 void ped_reset_player(Vector3 pos)
 {
+    if (multi_playing && peds[PLAYER].seat == 1) multi_leave_ride();
     Ped *p = &peds[PLAYER];
     if (p->used && p->car >= 0 && cars[p->car].driver == PLAYER) cars[p->car].driver = -1;
     p->pos = pos;

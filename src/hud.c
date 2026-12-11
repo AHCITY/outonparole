@@ -1114,53 +1114,104 @@ static void map_input(int w, int h)
     }
 }
 
+enum { MP_HOME, MP_HOST, MP_JOIN, MP_LAN, MP_CHARACTER, MP_SETTINGS };
+enum { EDIT_NONE, EDIT_RELAY, EDIT_CODE, EDIT_ADDRESS, EDIT_NAME, EDIT_ROOM_PASSWORD, EDIT_JOIN_PASSWORD };
+static int lobby_page, editing_address;
 static char address[49], net_notice[96];
-static int editing_address;
+
+bool hud_character_preview(void)
+{
+    return mode == MODE_TITLE && menu_page == MENU_MULTI && lobby_page == MP_CHARACTER;
+}
 
 void hud_multiplayer_return(const char *notice)
 {
     snprintf(net_notice, sizeof net_notice, "%s", notice);
     menu_page = MENU_MULTI;
-    menu_row = 0;
-    editing_address = false;
+    menu_row = lobby_page = editing_address = 0;
+}
+
+static bool lobby_active(void)
+{
+    enum NetGameStatus state = ng_status();
+    return state == NG_HOST || state == NG_JOINING || state == NG_GUEST;
+}
+
+static int lobby_rows(void)
+{
+    static const int rows[] = {6, 3, 5, 5, 4, 6};
+    return lobby_active() ? 3 : rows[lobby_page];
+}
+
+static Rectangle lobby_item(int w, int h, int row)
+{
+    float s = menu_scale(w, h);
+    return (Rectangle){.06f*w, .29f*h + row*30*s, .39f*w, 26*s};
+}
+
+static void edit_lobby_field(int field, const char *value)
+{
+    editing_address = field;
+    snprintf(address, sizeof address, "%s", value);
+    while (GetCharPressed()) {}
+}
+
+static void submit_lobby_field(uint32_t seed)
+{
+    switch (editing_address) {
+    case EDIT_RELAY:
+        memcpy(multi_relay, address, strlen(address) + 1);
+        multi_profile_save();
+        break;
+    case EDIT_CODE: if (address[0]) multi_open_relay(address, false, seed); break;
+    case EDIT_ADDRESS: if (address[0]) multi_open(address, seed); break;
+    case EDIT_NAME:
+        memcpy(multi_profile.name, address, strlen(address) + 1);
+        multi_profile_save();
+        break;
+    case EDIT_ROOM_PASSWORD: memcpy(multi_rules.password, address, strlen(address) + 1); break;
+    case EDIT_JOIN_PASSWORD: memcpy(multi_join_password, address, strlen(address) + 1); break;
+    }
+    editing_address = 0;
+    if (lobby_active()) menu_row = 0;
+}
+
+static bool lobby_char(int c)
+{
+    if (c < 32 || c >= 127) return false;
+    if (editing_address == EDIT_CODE) return isxdigit(c) || c == '/' || c == '.';
+    if (editing_address <= EDIT_ADDRESS) return isdigit(c) || c == '.';
+    return isalnum(c) || c == ' ' || c == '-' || c == '_';
 }
 
 static int lobby_menu(int w, int h, uint32_t seed, bool back)
 {
-    enum NetGameStatus net = ng_status();
-    bool active = net != NG_OFF && net != NG_ERROR;
     if (editing_address) {
-        if (back) { editing_address = false; return MENU_NONE; }
-        unsigned n = (unsigned)strlen(address);
+        if (back) { editing_address = 0; return MENU_NONE; }
+        size_t n = strlen(address);
+        unsigned max = editing_address == EDIT_CODE ? 48 : editing_address >= EDIT_ROOM_PASSWORD ? 16 : 15;
         if ((IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_V)) {
             const char *paste = GetClipboardText();
-            if (paste) {
-                n = strcspn(paste, "\r\n \t");
-                if (n < sizeof address) { memcpy(address, paste, n); address[n] = 0; }
-                else n = (unsigned)strlen(address);
-            }
-        }
-        for (int c; (c = GetCharPressed()) != 0;) {
-            if (c < 128 && (isdigit(c) || c == '.' || (editing_address > 1 && (isxdigit(c) || c == '/'))) && n < sizeof address - 1) {
-                address[n++] = (char)c;
+            if (paste && strlen(paste) <= max) {
+                n = 0;
+                for (; *paste; paste++) if (lobby_char((unsigned char)*paste)) address[n++] = *paste;
                 address[n] = 0;
             }
         }
+        for (int c; (c = GetCharPressed()) != 0;)
+            if (n < max && lobby_char(c)) { address[n++] = (char)c; address[n] = 0; }
         if (IsKeyPressed(KEY_BACKSPACE) && n) address[--n] = 0;
-        if (IsKeyPressed(KEY_ENTER) && n) {
-            if (editing_address > 1) multi_open_relay(address, editing_address == 2, seed);
-            else multi_open(address, seed);
-            editing_address = false;
-            menu_row = 0;
-        }
+        if (IsKeyPressed(KEY_ENTER)) submit_lobby_field(seed);
         return MENU_NONE;
     }
-    int count = active ? 2 : 6;
     if (back) {
-        if (active) { multi_close(); menu_row = 0; }
-        else hud_menu_reset();
+        if (lobby_active() || ng_status() == NG_ERROR) multi_close();
+        else if (lobby_page == MP_HOME) { hud_menu_reset(); return MENU_NONE; }
+        lobby_page = menu_row = 0;
         return MENU_NONE;
     }
+    int count = lobby_rows();
+    if (menu_row >= count) menu_row = 0;
     bool pad = IsGamepadAvailable(0);
     if (IsKeyPressed(KEY_UP) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_UP)))
         menu_row = (menu_row + count - 1) % count;
@@ -1168,26 +1219,129 @@ static int lobby_menu(int w, int h, uint32_t seed, bool back)
         menu_row = (menu_row + 1) % count;
     bool click = false;
     for (int i = 0; i < count; i++) {
-        if (!CheckCollisionPointRec(GetMousePosition(), menu_item(w, h, i))) continue;
+        if (!CheckCollisionPointRec(GetMousePosition(), lobby_item(w, h, i))) continue;
         click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
         if (click || Vector2LengthSqr(GetMouseDelta()) > .01f) menu_row = i;
         break;
     }
-    if (!click && !IsKeyPressed(KEY_ENTER) &&
+    bool change = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT);
+    if (!click && !change && !IsKeyPressed(KEY_ENTER) &&
         !(pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))) return MENU_NONE;
+    int direction = IsKeyPressed(KEY_LEFT) ? -1 : 1;
     net_notice[0] = 0;
-    if (active) {
+    if (lobby_active()) {
         if (menu_row == 0 && multi_ready()) return MENU_ONLINE;
-        if (menu_row == 1) { multi_close(); menu_row = 0; }
-    } else if (menu_row < 2) {
-        multi_open(menu_row == 0 ? NULL : "", seed);
+        if (menu_row == 1 && ng_invite()[0] && ng_status() == NG_HOST) {
+            SetClipboardText(ng_invite());
+            snprintf(net_notice, sizeof net_notice, "Room code copied");
+        }
+        if (menu_row == 2) { multi_close(); menu_row = 0; }
+        return MENU_NONE;
+    }
+    if (lobby_page == MP_HOME) {
+        if (menu_row == 5) { hud_menu_reset(); return MENU_NONE; }
+        lobby_page = menu_row + 1;
         menu_row = 0;
-    } else if (menu_row < 5) {
-        editing_address = menu_row - 1;
-        address[0] = 0;
-        while (GetCharPressed()) {}
-    } else hud_menu_reset();
+    } else if (lobby_page == MP_HOST) {
+        if (menu_row == 0 && multi_relay[0]) multi_create_room(seed);
+        else if (menu_row < 2) edit_lobby_field(EDIT_RELAY, multi_relay);
+        else lobby_page = menu_row = 0;
+    } else if (lobby_page == MP_JOIN) {
+        if (menu_row == 0) edit_lobby_field(EDIT_CODE, "");
+        if (menu_row == 1 && multi_relay[0]) { multi_find_room(seed); menu_row = 0; }
+        else if (menu_row == 1 || menu_row == 3) edit_lobby_field(EDIT_RELAY, multi_relay);
+        if (menu_row == 2) edit_lobby_field(EDIT_JOIN_PASSWORD, multi_join_password);
+        if (menu_row == 4) lobby_page = menu_row = 0;
+    } else if (lobby_page == MP_LAN) {
+        if (menu_row < 2) { multi_open(menu_row == 0 ? NULL : "", seed); menu_row = 0; }
+        else if (menu_row == 2) edit_lobby_field(EDIT_ADDRESS, "");
+        else if (menu_row == 3) edit_lobby_field(EDIT_JOIN_PASSWORD, multi_join_password);
+        else lobby_page = menu_row = 0;
+    } else if (lobby_page == MP_CHARACTER) {
+        if (menu_row == 0) edit_lobby_field(EDIT_NAME, multi_profile.name);
+        else if (menu_row == 1) multi_profile.outfit = (multi_profile.outfit + MULTI_COLORS + direction) % MULTI_COLORS;
+        else if (menu_row == 2) multi_profile.skin = (multi_profile.skin + MULTI_COLORS + direction) % MULTI_COLORS;
+        else lobby_page = menu_row = 0;
+        multi_profile_save();
+    } else {
+        if (menu_row == 0) multi_rules.flags ^= ROOM_COLLISION;
+        if (menu_row == 1) multi_rules.flags ^= ROOM_DAMAGE;
+        if (menu_row == 2) multi_rules.capacity = 2 + (multi_rules.capacity - 2 + 7 + direction) % 7;
+        if (menu_row == 3) multi_rules.flags ^= ROOM_PUBLIC;
+        if (menu_row == 4) edit_lobby_field(EDIT_ROOM_PASSWORD, multi_rules.password);
+        if (menu_row == 5) lobby_page = menu_row = 0;
+    }
     return MENU_NONE;
+}
+
+static void draw_lobby(int w, int h, float s)
+{
+    static const char *const headings[] = {"Multiplayer", "Host game", "Join game", "LAN multiplayer",
+                                          "Character customization", "Room settings"};
+    static const char *const rows[][6] = {
+        {"Host game", "Join game", "LAN multiplayer", "Character customization", "Room settings", "Back"},
+        {"Create internet room", "Relay address", "Back"},
+        {"Enter room code", "Find public room", "Join password", "Relay address", "Back"},
+        {"Host LAN game", "Find LAN game", "Join by IP", "Join password", "Back"},
+        {"Character name", "Outfit color", "Skin color", "Done"},
+        {"Player collision", "Friendly fire", "Player limit", "Internet visibility", "Room password", "Back"}
+    };
+    Color panel = {11,16,24,244};
+    float x = .06f*w;
+    DrawRectangle(0, 0, w, h, (Color){5,8,13,hud_character_preview() ? 40 : 130});
+    DrawRectangleRec((Rectangle){.037f*w,.10f*h,.44f*w,.81f*h}, panel);
+    text(headings[lobby_page], x, .15f*h, 22*s, ACCENT, 0);
+    DrawRectangle((int)x, (int)(.227f*h), (int)(.39f*w), 1, DIM);
+    if (editing_address) {
+        bool secret = editing_address == EDIT_ROOM_PASSWORD || editing_address == EDIT_JOIN_PASSWORD;
+        char hidden[17] = {0};
+        if (secret) memset(hidden, '*', strlen(address));
+        text(editing_address == EDIT_CODE ? "Room code" : editing_address == EDIT_NAME ? "Character name" :
+             secret ? "Password" : "IPv4 address", x, .30f*h, 15*s, INK, 0);
+        DrawRectangleRec((Rectangle){x,.39f*h,.39f*w,35*s}, (Color){37,47,60,255});
+        text(address[0] ? secret ? hidden : address : "_", x + 8*s, .39f*h + 9*s,
+             editing_address == EDIT_CODE ? 8*s : 14*s, INK, 0);
+        text("Enter confirm   Ctrl V paste   Esc back", x, .58f*h, 10*s, DIM, 0);
+        return;
+    }
+    bool active = lobby_active();
+    for (int i = 0; i < lobby_rows(); i++) {
+        Rectangle box = lobby_item(w, h, i);
+        if (i == menu_row) {
+            DrawRectangleRec(box, (Color){37,47,60,255});
+            DrawRectangle((int)box.x, (int)box.y, 2, (int)box.height, ACCENT);
+        }
+        const char *label = active ? i == 0 ? (multi_ready() ? "Enter city" : "Waiting for host") :
+                          i == 1 ? "Copy room code" : "Leave room" : rows[lobby_page][i];
+        text(label, box.x + 8*s, box.y + 8*s, 13*s, i == menu_row ? ACCENT : INK, 0);
+        const char *value = NULL;
+        if (!active && lobby_page == MP_SETTINGS) {
+            if (i < 2) value = (multi_rules.flags & (1u << i)) ? "On" : "Off";
+            if (i == 2) value = TextFormat("%u", multi_rules.capacity);
+            if (i == 3) value = multi_rules.flags & ROOM_PUBLIC ? "Public" : "Private";
+            if (i == 4) value = multi_rules.password[0] ? "Set" : "None";
+        }
+        if (!active && lobby_page == MP_CHARACTER) {
+            if (i == 0) value = multi_profile.name;
+            if (i == 1) value = TextFormat("%u", multi_profile.outfit + 1);
+            if (i == 2) value = TextFormat("%u", multi_profile.skin + 1);
+        }
+        if (value) text(value, box.x + box.width - 4*s, box.y + 8*s, 11*s, DIM, 2);
+    }
+    const char *notice = net_notice[0] ? net_notice : ng_message();
+    if (notice[0]) text(notice, x, .84f*h, 10*s, ng_status() == NG_ERROR ? ACCENT : INK, 0);
+    if (active) {
+        unsigned mask = ng_roster(), count = 0;
+        for (int i = 0; i < NET_PLAYERS; i++) count += (mask >> i) & 1u;
+        float rx = .55f*w;
+        DrawRectangleRec((Rectangle){.52f*w,.15f*h,.42f*w,.69f*h}, panel);
+        text(TextFormat("Lobby   %u / %u", count, multi_room_capacity()), rx, .205f*h, 17*s, ACCENT, 0);
+        for (int i = 0; i < NET_PLAYERS; i++) if (mask & (1u << i)) {
+            text(TextFormat("%s%s", multi_profile_at(i)->name, i == 0 ? "  HOST" : i == ng_slot() ? "  YOU" : ""),
+                 rx, .29f*h + 23*s*i, 13*s, INK, 0);
+        }
+        if (ng_status() == NG_GUEST) text(TextFormat("%u MS RTT", ng_rtt()), rx, .77f*h, 12*s, DIM, 0);
+    }
 }
 
 int hud_menu_update(int w, int h, uint32_t seed)
@@ -1280,6 +1434,7 @@ static void menu_screen(int w, int h)
 {
     bool main_menu = mode == MODE_TITLE;
     float s = menu_scale(w, h), x = 34*s;
+    if (menu_page == MENU_MULTI) { draw_lobby(w, h, s); return; }
     int width = (int)(395*s);
     DrawRectangle(0, 0, w, h, (Color){ 7, 10, 17, 99 });
     DrawRectangle(0, 0, width, h, (Color){ 11, 16, 24, 240 });
@@ -1314,35 +1469,6 @@ static void menu_screen(int w, int h)
             text(controls[i][0], x, y, 12*s, ACCENT, 0);
             text(controls[i][1], x + 148*s, y, 12*s, INK, 0);
         }
-    } else if (menu_page == MENU_MULTI) {
-        enum NetGameStatus net = ng_status();
-        bool active = net != NG_OFF && net != NG_ERROR;
-        if (editing_address) {
-            text(editing_address > 1 ? "INTERNET RELAY INVITE" : "HOST IPV4 ADDRESS", x, h * .43f, 15*s, ACCENT, 0);
-            text(address[0] ? address : "_", x, h * .51f, editing_address > 1 ? 9*s : 24*s, INK, 0);
-            text("Ctrl V paste / Enter connect / Esc back", x, h * .61f, 12*s, DIM, 0);
-            return;
-        }
-        static const char *const lobby_rows[] = {"Host lobby", "Find LAN lobby", "Join by address", "Host via relay", "Join via relay", "Back"};
-        for (int i = 0; i < (active ? 2 : 6); i++) {
-            Rectangle box = menu_item(w, h, i);
-            if (menu_row == i) DrawRectangleRec(box, (Color){40,49,63,255});
-            const char *label = !active ? lobby_rows[i] : i == 1 ? "Leave lobby" :
-                                multi_ready() ? "Enter city" : "Waiting for host";
-            text(label, box.x + 12*s, box.y + 8*s, 15*s, menu_row == i ? ACCENT : INK, 0);
-        }
-        text(net_notice[0] ? net_notice : ng_message(), x, h * .76f, 12*s, active ? INK : ACCENT, 0);
-        if (active) {
-            unsigned mask = ng_roster(), count = 0;
-            for (int i = 0; i < NET_PLAYERS; i++) count += (mask >> i) & 1u;
-            text(TextFormat("%u / %d players", count, NET_PLAYERS), x, h * .74f, 15*s, ACCENT, 0);
-            for (int i = 0; i < NET_PLAYERS; i++) if (mask & (1u << i))
-                text(TextFormat("P%d%s", i+1, i == ng_slot() ? "*" : ""), x + 39*s*(i%4),
-                     h*.80f + 24*s*(i/4), 13*s, INK, 0);
-            if (net == NG_HOST) text(TextFormat("UDP %d / Private lobby", multi_port), x, h*.95f, 11*s, DIM, 0);
-            if (net == NG_GUEST) text(TextFormat("%u MS RTT", ng_rtt()), x, h*.95f, 11*s, DIM, 0);
-        }
-        return;
     } else if (menu_page == MENU_CREDITS) {
         text("Game by shaydex-codes", x, h * 0.43f, 14*s, INK, 0);
         text("Fork development by AHCITY", x, h * 0.49f, 14*s, ACCENT, 0);
@@ -1469,8 +1595,9 @@ static void player_tags(int w, int h, float s)
         if (world_ray(cam.position, Vector3Normalize(Vector3Subtract(pos, cam.position)), distance - .45f, &hit)) continue;
         Vector2 p = GetWorldToScreenEx(pos, cam, w, h);
         if (p.x < 24*s || p.y < 16*s || p.x > w - 24*s || p.y > h - 12*s) continue;
-        DrawRectangle((int)(p.x - 18*s), (int)(p.y - 4*s), (int)(36*s), (int)(20*s), (Color){12,17,26,235});
-        text(i == 0 ? "HOST" : TextFormat("P%d", i+1), p.x, p.y, 11*s, ACCENT, 1);
+        float tag_width = (strlen(multi_profile_at(i)->name) * 8 + 12) * s;
+        DrawRectangle((int)(p.x - tag_width/2), (int)(p.y - 4*s), (int)tag_width, (int)(20*s), (Color){12,17,26,235});
+        text(multi_profile_at(i)->name, p.x, p.y, 11*s, ACCENT, 1);
     }
 }
 
@@ -1497,6 +1624,7 @@ void hud_draw(int w, int h)
             crosshair(w, h, S);
             speedo(w, h, S);
             player_tags(w, h, S);
+            if (ng_reconnecting()) text("Reconnecting", w * .5f, 22*S, 16*S, ACCENT, 1);
             if (big_until > game_s) {
                 float age = game_s - big_born, a = Clamp(fminf(age / 0.2f, (big_until - game_s) / 0.5f), 0, 1);
                 text(big_t, w / 2.0f, h * 0.3f, 72 * S, alpha(INK, a), 1);

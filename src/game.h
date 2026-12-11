@@ -230,6 +230,7 @@ void ped_alarm(Vector3 p, float radius, int source); // gunshots, crashes, explo
 void ped_play(int i, int anim);                      // one-shot action (punch, shoot, reload) over the current state
 void ped_remove(int i);
 void ped_reset_player(Vector3 pos);
+void ped_board_passenger(int car);
 int  ped_at(Vector3 p, float r, int ignore);         // closest live ped within r, or -1
 
 // ---- combat (combat.c)

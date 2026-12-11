@@ -378,7 +378,7 @@ int main(int argc, char **argv)
     uint32_t seed = 1;
     const char *script = NULL, *replay = NULL, *record = NULL, *save_inputs = NULL;
     const char *progress = NULL, *join = NULL, *relay = NULL;
-    bool host = false, mute = false;
+    bool host = false, mute = false, directory = false;
     float seconds = 0, hours = 17.5f;
     int w = 1600, h = 900;
     bool fast = false, hidden = false, start_play = false, explicit_size = false;
@@ -409,6 +409,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--mute")) mute = true;
         else if (!strcmp(a, "--host-relay") && *v) { host = true; relay = v; i++; }
         else if (!strcmp(a, "--join-relay") && *v) { join = relay = v; i++; }
+        else if (!strcmp(a, "--create-room") && *v) { host = directory = true; relay = v; i++; }
+        else if (!strcmp(a, "--find-public") && *v) { directory = true; join = relay = v; i++; }
         else if (!strcmp(a, "--net-port")) {
             char *end;
             long port = strtol(v, &end, 10);
@@ -425,6 +427,11 @@ int main(int argc, char **argv)
     char progress_path[640];
     const char *config = !offscreen && !hidden && save_path_default(progress_path, sizeof progress_path) ? progress_path : NULL;
     if (config && seed == 1 && !progress) progress = progress_path;
+    multi_profile_path(config);
+    if (directory) {
+        snprintf(multi_relay, sizeof multi_relay, "%s", relay);
+        if (host) multi_rules.flags |= ROOM_PUBLIC;
+    }
     const char *solo_progress = progress;
     char online_path[680];
     const char *online_progress = NULL;
@@ -518,7 +525,9 @@ int main(int argc, char **argv)
     if (!offscreen && !start_play && !(hidden && seconds > 0)) mode = MODE_TITLE;
     hud_menu_reset();
     if (net_cli) {
-        if (!(relay ? multi_open_relay(relay, host, seed) : multi_open(join, seed))) { fprintf(stderr, "%s\n", ng_message()); CloseWindow(); return 1; }
+        bool opened = directory ? (host ? multi_create_room(seed) : multi_find_room(seed)) :
+                      relay ? multi_open_relay(relay, host, seed) : multi_open(join, seed);
+        if (!opened) { fprintf(stderr, "%s\n", ng_message()); CloseWindow(); return 1; }
         mode = MODE_TITLE;
     }
     double net_begin = GetTime();
@@ -700,7 +709,14 @@ int main(int argc, char **argv)
         }
 
         BeginDrawing();
+        Camera3D original_camera = cam;
+        if (hud_character_preview()) {
+            const Ped *p = &peds[PLAYER];
+            cam.target = Vector3Add(p->pos, (Vector3){-.45f,1,0});
+            cam.position = Vector3Add(p->pos, (Vector3){.1f,1.35f,2.8f});
+        }
         render_frame(GetScreenWidth(), GetScreenHeight());
+        cam = original_camera;
         debug_draw();
         hud_draw(GetScreenWidth(), GetScreenHeight());
         EndDrawing();

@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include "combat.h"
 #include "jobs.h"
+#include "multi.h"
+#include <string.h>
 
 #define NMISSION 5
 enum { SL_START, SL_TARGET };
@@ -17,6 +19,46 @@ static int mcar = -1;
 static Vector3 mspot;
 static bool taken, went, was_hot;
 static float far_s, pin_s;
+static Vector3 coop_point;
+static int coop_kind;
+static char coop_text[72];
+
+const char *missions_coop_state(Vector3 *point, int *kind)
+{
+    *point = coop_point;
+    *kind = coop_kind;
+    return coop_text;
+}
+
+void missions_coop_view(Vector3 point, int kind, const char *objective)
+{
+    coop_point = point;
+    coop_kind = kind;
+    snprintf(coop_text, sizeof coop_text, "%s", objective);
+}
+
+void missions_coop_reward(unsigned mission)
+{
+    if (mission >= NMISSION || mission < (unsigned)cur) return;
+    cash += pay[mission];
+    cur = (int)mission + 1;
+    hud_msg(TextFormat("Co-op job complete  +$%d", pay[mission]), 3);
+}
+
+static void objective(const char *text)
+{
+    hud_objective(text);
+    snprintf(coop_text, sizeof coop_text, "%s", text);
+}
+
+static void mission_marker(int slot, Vector3 pos, int kind)
+{
+    marker_set(slot, pos, kind);
+    if (kind >= 0) {
+        coop_point = pos;
+        coop_kind = kind == MK_TARGET ? 2 : 1;
+    } else if (coop_kind == (slot == SL_START ? 1 : 2)) coop_kind = 0;
+}
 
 static const char *queue[8];
 static int qn, qi;
@@ -47,8 +89,8 @@ static void cleanup(void)
     if (mcar >= 0 && cars[mcar].used && cars[mcar].driver != PLAYER) car_remove(mcar);
     mcar = -1;
     taken = went = was_hot = false;
-    marker_set(SL_TARGET, (Vector3){ 0 }, -1);
-    hud_objective("");
+    mission_marker(SL_TARGET, (Vector3){ 0 }, -1);
+    objective("");
 }
 
 void missions_restore(unsigned completed)
@@ -56,7 +98,7 @@ void missions_restore(unsigned completed)
     cleanup();
     cur = completed <= NMISSION ? (int)completed : NMISSION;
     step = qn = qi = 0;
-    marker_set(SL_START, (Vector3){0}, -1);
+    mission_marker(SL_START, (Vector3){0}, -1);
 }
 
 static void fail(const char *why)
@@ -70,6 +112,7 @@ static void fail(const char *why)
 
 static void finish(const char *const *lines, int n)
 {
+    multi_mission_finish((unsigned)cur);
     cash += pay[cur];
     char m[56];
     snprintf(m, sizeof m, "+$%d", pay[cur]);
@@ -98,7 +141,7 @@ static bool car_step(int model, Color paint, Vector3 dest, float rad, const char
 {
     if (mcar < 0 || !cars[mcar].used) {
         if (taken) { fail("The car is gone. So is Walt's patience."); return false; }
-        if (dxz(peds[PLAYER].pos, mspot) < 220) spawn_mcar(model, paint);
+        if (dxz(peds[PLAYER].pos, mspot) < 220 || multi_mission_near(mspot, 180)) spawn_mcar(model, paint);
     }
     if (mcar >= 0 && cars[mcar].used && (cars[mcar].health <= 0 || cars[mcar].ai == AI_WRECK)) {
         fail("You wrecked it. Walt wanted it in one piece.");
@@ -106,13 +149,13 @@ static bool car_step(int model, Color paint, Vector3 dest, float rad, const char
     }
     bool used = mcar >= 0 && cars[mcar].used;
     if (!in_mcar()) {
-        hud_objective(went ? "Get back in the car" : get_in);
-        marker_set(SL_TARGET, used ? cars[mcar].pos : mspot, MK_TARGET);
+        objective(went ? "Get back in the car" : get_in);
+        mission_marker(SL_TARGET, used ? cars[mcar].pos : mspot, MK_TARGET);
         return false;
     }
     taken = true;
-    hud_objective(go);
-    marker_set(SL_TARGET, dest, MK_TARGET);
+    objective(go);
+    mission_marker(SL_TARGET, dest, MK_TARGET);
     return dxz(cars[mcar].pos, dest) < rad && fabsf(car_speed(&cars[mcar])) < 4;
 }
 
@@ -193,13 +236,13 @@ static void run(void)
         int s = 0;
         for (int i = 0; i < nshops; i++) if (shops[i].kind == 23) s = i;
         if (shops[s].robbed_at < t0) {
-            hud_objective("Rob the laundromat. Point a gun at the clerk");
-            marker_set(SL_TARGET, shops[s].door, MK_TARGET);
+            objective("Rob the laundromat. Point a gun at the clerk");
+            mission_marker(SL_TARGET, shops[s].door, MK_TARGET);
             break;
         }
         if (step == 1) { step = 2; t0 = game_s; hud_msg("Walt: Cops, I assume. Lose them.", 4); }
-        marker_set(SL_TARGET, (Vector3){ 0 }, -1);
-        hud_objective("Lose the cops");
+        mission_marker(SL_TARGET, (Vector3){ 0 }, -1);
+        objective("Lose the cops");
         if (heat > 0) was_hot = true;
         if ((was_hot && heat == 0) || game_s - t0 > 45) {
             FINISH("Walt: Clean getaway? Good. The quarters are yours.", "Walt: Keep the quarters. I'll take the bills.");
@@ -215,11 +258,11 @@ static void run(void)
         if (mcar < 0 || !cars[mcar].used) { fail("Ray got away. He'll be back."); break; }
         Car *c = &cars[mcar];
         c->ai_timer = 30;
-        hud_objective("Stop Ray's blue hatchback");
-        marker_set(SL_TARGET, c->pos, MK_TARGET);
-        far_s = dxz(c->pos, pl->pos) > 260 ? far_s + DT : 0;
+        objective("Stop Ray's blue hatchback");
+        mission_marker(SL_TARGET, c->pos, MK_TARGET);
+        far_s = dxz(c->pos, pl->pos) > 260 && !multi_mission_near(c->pos, 260) ? far_s + DT : 0;
         if (far_s > 12) { fail("You lost Ray. He's thrilled."); break; }
-        pin_s = fabsf(car_speed(c)) < 1.5f && dxz(c->pos, pl->pos) < 30 ? pin_s + DT : 0;
+        pin_s = fabsf(car_speed(c)) < 1.5f && (dxz(c->pos, pl->pos) < 30 || multi_mission_near(c->pos, 30)) ? pin_s + DT : 0;
         if (c->health < 700 || pin_s > 3) {
             FINISH("Ray hands over the envelope through the window.", "Walt: We're square. Don't look so surprised.",
                    "Walt: Wash something. The officer drops by Friday.");
@@ -229,19 +272,25 @@ static void run(void)
 
 void missions_tick(const Input *in, float dt)
 {
+    if (multi_guest) {
+        marker_set(SL_START, coop_point, coop_kind == 1 ? MK_MISSION : -1);
+        marker_set(SL_TARGET, coop_point, coop_kind == 2 ? MK_TARGET : -1);
+        if (coop_text[0]) hud_objective(coop_text);
+        return;
+    }
     if (nlanes <= 0 || nwalk <= 0) return;
     if (ticks == 2 && getenv("OOP_MISSION")) { cur = atoi(getenv("OOP_MISSION")); begin(); }
     if (qi < qn && (q_s -= dt) <= 0) { hud_msg(queue[qi++], 4.2f); q_s = 3.3f; }
     if (step > 0 && (mode == MODE_DEAD || mode == MODE_BUSTED)) fail(mode == MODE_DEAD ? "You died. Walt pretends he didn't see." : "Busted. Walt can't help with that.");
     if (mode != MODE_PLAY) return;
-    if (cur >= NMISSION) { marker_set(SL_START, (Vector3){ 0 }, -1); return; }
+    if (cur >= NMISSION) { mission_marker(SL_START, (Vector3){ 0 }, -1); return; }
     Ped *pl = &peds[PLAYER];
     if (step == 0) {
         Vector3 w = walt_pos();
-        marker_set(SL_START, w, MK_MISSION);
-        if (pl->car < 0 && dxz(pl->pos, w) < 2.5f) begin();
+        mission_marker(SL_START, w, MK_MISSION);
+        if ((pl->car < 0 && dxz(pl->pos, w) < 2.5f) || multi_mission_near(w, 2.5f)) begin();
         return;
     }
-    marker_set(SL_START, (Vector3){ 0 }, -1);
+    mission_marker(SL_START, (Vector3){ 0 }, -1);
     run();
 }

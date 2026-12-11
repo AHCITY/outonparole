@@ -1,9 +1,11 @@
 #include "netplay.h"
 #include <string.h>
+#include <stdio.h>
 #include <time.h>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+__declspec(dllimport) unsigned char __stdcall SystemFunction036(void *, unsigned long);
 typedef SOCKET Socket;
 typedef int SockLen;
 #define BAD_SOCKET INVALID_SOCKET
@@ -18,14 +20,41 @@ typedef socklen_t SockLen;
 #define closesocket close
 #endif
 
-enum { HELLO = 1, WELCOME, REJECT, LEAVE, PING, PONG, HEADER = 20, VERSION = 3 };
-enum { RELAY_REGISTER = 1, RELAY_ACK, RELAY_DATA, RELAY_HOST_DATA, RELAY_BYE, RELAY_HEADER = 24 };
-enum { HELLO_MS = 350, TIMEOUT_MS = 6000, RECEIVE_BUDGET = 64 };
+enum { HELLO = 1, WELCOME, REJECT, LEAVE, PING, PONG, CONFIRM, READY, HEADER = 20, VERSION = 4 };
+enum { RELAY_REGISTER = 1, RELAY_ACK, RELAY_DATA, RELAY_HOST_DATA, RELAY_BYE, RELAY_FIND, RELAY_FOUND, RELAY_CLOSED, RELAY_HEADER = 24 };
+enum { HELLO_MS = 350, TIMEOUT_MS = 6000, RESERVATION_MS = 22000, RECEIVE_BUDGET = 64 };
 
 typedef struct {
     struct sockaddr_in address;
-    uint32_t id, heard, hello;
+    uint32_t id, heard, hello, challenge;
+    bool admitted;
 } Peer;
+
+static RoomRules rules = {NET_PLAYERS, 0, ""};
+static char join_password[17], invite_code[49];
+
+void ng_rules(const RoomRules *config, const char *password)
+{
+    if (config) {
+        rules = *config;
+        if (rules.capacity < 2 || rules.capacity > NET_PLAYERS) rules.capacity = NET_PLAYERS;
+        rules.password[16] = 0;
+    }
+    snprintf(join_password, sizeof join_password, "%s", password ? password : "");
+}
+
+static bool random_bytes(uint8_t *bytes, size_t n)
+{
+#ifdef _WIN32
+    return SystemFunction036(bytes, (unsigned long)n) != 0;
+#else
+    FILE *source = fopen("/dev/urandom", "rb");
+    if (!source) return false;
+    bool ok = fread(bytes, 1, n, source) == n;
+    fclose(source);
+    return ok;
+#endif
+}
 
 static struct {
     Socket fd;
@@ -36,8 +65,9 @@ static struct {
     uint32_t seed, token, session, begun, last_tx, heard, last_reject, ping, rtt;
     unsigned roster;
     int mine;
-    bool visited, discovery, relayed, relay_host;
-    uint8_t room_key[16];
+    bool visited, discovery, relayed, relay_host, finding, reconnecting;
+    uint8_t room_key[16], host_key[16];
+    uint32_t challenge;
     uint32_t relay_tx, relay_heard;
 } net = {.fd = BAD_SOCKET};
 
@@ -50,6 +80,12 @@ static void relay_packet(int kind, int channel, const uint8_t *payload, int size
 {
     uint8_t p[RELAY_HEADER + HEADER + NET_PAYLOAD] = {'O','O','P','R',(uint8_t)kind,(uint8_t)channel,0,0};
     memcpy(p + 8, net.room_key, sizeof net.room_key);
+    if (kind == RELAY_REGISTER) {
+        unsigned joined = 0;
+        for (int i = 0; i < NET_PLAYERS; i++) joined += (net.roster >> i) & 1u;
+        p[6] = (uint8_t)rules.capacity;
+        p[7] = (uint8_t)(joined ? joined : 1);
+    }
     if (size) memcpy(p + RELAY_HEADER, payload, size);
     sendto(net.fd, (const char *)p, RELAY_HEADER + size, 0,
            (const struct sockaddr *)&net.endpoint, sizeof net.endpoint);
@@ -90,6 +126,7 @@ void ng_close(void)
     shutdown_socket();
     memset(&net, 0, sizeof net);
     net.fd = BAD_SOCKET;
+    invite_code[0] = 0;
 }
 
 static void fail(const char *reason)
@@ -131,8 +168,11 @@ bool ng_open(const char *address, int port, uint32_t seed)
     }
     SockLen len = sizeof local;
     if (getsockname(net.fd, (struct sockaddr *)&local, &len) != 0) { fail("Network setup failed"); return false; }
-    net.token = ((uint32_t)time(NULL) * UINT32_C(2654435761) ^
-                 (uint32_t)(uintptr_t)&local ^ (uint32_t)clock() ^ ntohs(local.sin_port)) | 1u;
+    if (!random_bytes((uint8_t *)&net.token, sizeof net.token)) {
+        fail("Could not generate a session token");
+        return false;
+    }
+    net.token |= 1u;
     if (!address) {
         net.session = net.token;
         net.state = NG_HOST;
@@ -182,19 +222,48 @@ bool ng_open_relay(const char *invite, bool host, int port, uint32_t seed)
     if (!ng_open(ip, port, seed)) return false;
     net.relayed = true;
     net.relay_host = host;
+    if (host && !random_bytes(net.host_key, sizeof net.host_key)) {
+        fail("Could not generate a room owner key"); return false;
+    }
     net.status = host ? "Opening internet lobby" : "Connecting through relay";
     memcpy(net.room_key, key, sizeof key);
+    snprintf(invite_code, sizeof invite_code, "%s", invite);
     return true;
 }
 
-static void accept_peer(struct sockaddr_in from, unsigned version, uint32_t token, uint32_t seed, uint32_t now)
+bool ng_host_room(const char *relay, int port, uint32_t seed)
+{
+    uint8_t key[16];
+    if (!relay || !*relay || !random_bytes(key, sizeof key)) {
+        ng_close(); fail("Relay address or room key unavailable"); return false;
+    }
+    char invite[49];
+    int n = snprintf(invite, sizeof invite, "%s/", relay);
+    if (n < 2 || n > 16) { ng_close(); fail("Enter a valid relay IPv4 address"); return false; }
+    for (int i = 0; i < 16; i++) snprintf(invite + n + i*2, 3, "%02x", (unsigned)key[i]);
+    return ng_open_relay(invite, true, port, seed);
+}
+
+bool ng_find_room(const char *relay, int port, uint32_t seed)
+{
+    if (!ng_open(relay, port, seed)) return false;
+    net.relayed = net.finding = true;
+    net.status = "Finding a public room";
+    return true;
+}
+
+static void accept_peer(struct sockaddr_in from, unsigned version, uint32_t token, uint32_t seed,
+                        const uint8_t *password, int length, uint32_t now)
 {
     int slot = -1;
-    for (int i = NET_PLAYERS - 1; i > 0; i--) {
+    for (int i = (int)rules.capacity - 1; i > 0; i--) {
         if (!net.peers[i].id) slot = i;
-        else if (same(from, net.peers[i].address)) { slot = i; break; }
+        if (net.peers[i].id == token) { slot = i; break; }
+        if (net.peers[i].id && same(from, net.peers[i].address)) return;
     }
-    int reason = version != VERSION ? 1 : seed != net.seed ? 2 : slot < 0 ? 3 : 0;
+    int reason = version != VERSION ? 1 : seed != net.seed ? 2 :
+        length != (int)strlen(rules.password) || memcmp(password, rules.password, length) ? 4 :
+        slot < 0 ? 3 : 0;
     if (reason) {
         if (now - net.last_reject >= 120) {
             send_packet(from, REJECT, 0, 0, token, reason, NULL, 0);
@@ -204,10 +273,14 @@ static void accept_peer(struct sockaddr_in from, unsigned version, uint32_t toke
     }
     Peer *p = &net.peers[slot];
     if (p->id == token && now - p->hello < HELLO_MS / 2) return;
-    if (p->id != token) *p = (Peer){.address = from, .id = token, .heard = now};
+    if (p->id != token || !same(from, p->address) || !p->challenge) {
+        uint32_t challenge;
+        if (!random_bytes((uint8_t *)&challenge, sizeof challenge)) return;
+        net.roster &= ~(1u << slot);
+        *p = (Peer){.address = from, .id = token, .heard = now, .challenge = challenge | 1u};
+    }
     p->hello = now;
-    net.roster |= 1u << slot;
-    send_packet(from, WELCOME, slot, net.session, token, net.roster, NULL, 0);
+    send_packet(from, WELCOME, slot, net.session, token, p->challenge, NULL, 0);
 }
 
 void ng_poll(uint32_t now, void (*receive)(int, int, const uint8_t *, int))
@@ -221,7 +294,7 @@ void ng_poll(uint32_t now, void (*receive)(int, int, const uint8_t *, int))
     }
     if (net.relay_host) {
         if (!net.relay_tx || (int32_t)(now - net.relay_tx) >= 1000) {
-            relay_packet(RELAY_REGISTER, 0, NULL, 0);
+            relay_packet(RELAY_REGISTER, (rules.flags & ROOM_PUBLIC) != 0, net.host_key, sizeof net.host_key);
             net.relay_tx = now | 1u;
         }
         if (net.state == NG_HOST && now - net.relay_heard > TIMEOUT_MS) {
@@ -237,8 +310,18 @@ void ng_poll(uint32_t now, void (*receive)(int, int, const uint8_t *, int))
         int n = recvfrom(net.fd, (char *)packet, sizeof packet, 0, (struct sockaddr *)&from, &len);
         if (n < 0) break;
         if (net.relayed) {
-            if (n < RELAY_HEADER || !same(from, net.endpoint) || memcmp(p, "OOPR", 4) ||
-                p[6] || p[7] || memcmp(p + 8, net.room_key, sizeof net.room_key)) continue;
+            if (n < RELAY_HEADER || !same(from, net.endpoint) || memcmp(p, "OOPR", 4) || p[6] || p[7]) continue;
+            if (net.finding && p[4] == RELAY_FOUND && n == RELAY_HEADER) {
+                memcpy(net.room_key, p + 8, sizeof net.room_key);
+                net.finding = false;
+                net.last_tx = now - HELLO_MS;
+                net.status = "Joining public room";
+                continue;
+            }
+            if (memcmp(p + 8, net.room_key, sizeof net.room_key)) continue;
+            if (!net.relay_host && p[4] == RELAY_CLOSED && n == RELAY_HEADER) {
+                fail("Host closed the lobby"); return;
+            }
             if (p[4] == RELAY_ACK && n == RELAY_HEADER && p[5] == 0 && net.relay_host) {
                 net.relay_heard = now;
                 if (net.state == NG_JOINING) {
@@ -263,30 +346,49 @@ void ng_poll(uint32_t now, void (*receive)(int, int, const uint8_t *, int))
         memcpy(words, p + 8, sizeof words);
         uint32_t session = ntohl(words[0]), token = ntohl(words[1]), value = ntohl(words[2]);
         int type = p[5], slot = p[6];
-        if (net.state == NG_HOST && type == HELLO && !session && token && n == HEADER) {
-            accept_peer(from, p[4], token, value, now);
+        if (net.state == NG_HOST && type == HELLO && !session && token && n <= HEADER + 16) {
+            accept_peer(from, p[4], token, value, p + HEADER, n - HEADER, now);
             continue;
         }
         if (net.state == NG_JOINING && n == HEADER && token == net.token &&
             (net.discovery ? from.sin_port == net.endpoint.sin_port : same(net.endpoint, from))) {
             if (type == REJECT) {
-                fail(value == 1 ? "Different game version" : value == 2 ? "Different city seed" : "Lobby is full");
+                fail(value == 1 ? "Different game version" : value == 2 ? "Different city seed" :
+                     value == 4 ? "Room password required or incorrect" : "Lobby is full");
                 return;
             }
-            if (type == WELCOME && p[4] == VERSION && session && slot > 0 && slot < NET_PLAYERS) {
-                net.mine = slot;
-                net.session = session;
-                net.roster = value & 255;
-                net.endpoint = from;
-                net.heard = now;
-                net.state = NG_GUEST;
-                net.status = "Connected";
+            if (p[4] == VERSION && session && slot > 0 && slot < NET_PLAYERS &&
+                (!net.reconnecting || session == net.session)) {
+                if (type == WELCOME && value) {
+                    net.mine = slot;
+                    net.session = session;
+                    net.endpoint = from;
+                    net.discovery = false;
+                    net.challenge = value;
+                    send_packet(from, CONFIRM, slot, session, token, value, NULL, 0);
+                    net.last_tx = now;
+                } else if (type == READY && net.challenge && slot == net.mine && session == net.session) {
+                    net.roster = value & 255;
+                    net.heard = now;
+                    net.state = NG_GUEST;
+                    net.reconnecting = false;
+                    net.challenge = 0;
+                    net.status = "Connected";
+                }
             }
             continue;
         }
         if (p[4] != VERSION || session != net.session || !token || slot < 0 || slot >= NET_PLAYERS) continue;
         if (net.state == NG_HOST) {
             if (!slot || net.peers[slot].id != token || !same(net.peers[slot].address, from)) continue;
+            if (type == CONFIRM && n == HEADER && net.peers[slot].challenge == value && value) {
+                net.roster |= 1u << slot;
+                net.peers[slot].heard = now;
+                net.peers[slot].admitted = true;
+                send_packet(from, READY, slot, net.session, token, net.roster, NULL, 0);
+                continue;
+            }
+            if (!(net.roster & (1u << slot)) && type != LEAVE) continue;
             if (type == LEAVE && n == HEADER) { net.peers[slot].id = 0; net.roster &= ~(1u << slot); continue; }
             net.peers[slot].heard = now;
             if (type == PING && n == HEADER && now - net.peers[slot].hello > 100) {
@@ -305,16 +407,29 @@ void ng_poll(uint32_t now, void (*receive)(int, int, const uint8_t *, int))
         if (type >= 16) receive(slot, type, p + HEADER, n - HEADER);
     }
     if (net.state == NG_HOST) {
-        for (int i = 1; i < NET_PLAYERS; i++)
-            if (net.peers[i].id && now - net.peers[i].heard > TIMEOUT_MS) {
-                net.peers[i].id = 0;
-                net.roster &= ~(1u << i);
-            }
-    } else if (now - net.heard > TIMEOUT_MS) {
+        for (int i = 1; i < NET_PLAYERS; i++) {
+            Peer *peer = &net.peers[i];
+            if (!peer->id) continue;
+            unsigned silence = now - peer->heard;
+            if (silence > TIMEOUT_MS) net.roster &= ~(1u << i);
+            if (silence > (peer->admitted ? RESERVATION_MS : 2500u)) peer->id = 0;
+        }
+    } else if (net.state == NG_GUEST && now - net.heard > TIMEOUT_MS) {
+        net.state = NG_JOINING;
+        net.reconnecting = true;
+        net.challenge = 0;
+        net.last_tx = now - HELLO_MS;
+        net.heard = now;
+        net.status = "Reconnecting to host";
+    } else if (now - net.heard > (net.reconnecting ? 15000u : TIMEOUT_MS)) {
         fail(net.relay_host ? "Relay did not accept this invite" : net.state == NG_JOINING ?
              "No host replied. Check invite and UDP access." : "Lost connection to host");
     } else if (net.state == NG_JOINING && !net.relay_host && now - net.last_tx >= HELLO_MS) {
-        send_packet(net.endpoint, HELLO, 0, 0, net.token, net.seed, NULL, 0);
+        if (net.finding) relay_packet(RELAY_FIND, 0, NULL, 0);
+        else if (net.challenge)
+            send_packet(net.endpoint, CONFIRM, net.mine, net.session, net.token, net.challenge, NULL, 0);
+        else send_packet(net.endpoint, HELLO, 0, 0, net.token, net.seed,
+                         (const uint8_t *)join_password, (int)strlen(join_password));
         net.last_tx = now;
     } else if (net.state == NG_GUEST && now - net.last_tx >= 1000) {
         net.ping = now;
@@ -326,11 +441,14 @@ void ng_poll(uint32_t now, void (*receive)(int, int, const uint8_t *, int))
 void ng_send(int peer, int type, const uint8_t *data, int size)
 {
     if (size < 0 || size > NET_PAYLOAD) return;
-    if (net.state == NG_HOST && peer > 0 && peer < NET_PLAYERS && net.peers[peer].id)
+    if (net.state == NG_HOST && peer > 0 && peer < NET_PLAYERS && (net.roster & (1u << peer)))
         send_packet(net.peers[peer].address, type, peer, net.session, net.peers[peer].id, net.roster, data, size);
     if (net.state == NG_GUEST)
         send_packet(net.endpoint, type, net.mine, net.session, net.token, 0, data, size);
 }
+
+bool ng_reconnecting(void) { return net.reconnecting; }
+const char *ng_invite(void) { return invite_code; }
 
 enum NetGameStatus ng_status(void) { return net.state; }
 const char *ng_message(void) { return net.status ? net.status : ""; }

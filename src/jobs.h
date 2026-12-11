@@ -11,6 +11,9 @@ bool curb_spot(Vector3 near, Vector3 *spot, float *yaw);   // a parking spot on 
 bool mission_owns_car(int ci);                              // missions.c: the export yard leaves these alone
 unsigned missions_completed(void);
 void missions_restore(unsigned completed);
+const char *missions_coop_state(Vector3 *point, int *kind);
+void missions_coop_view(Vector3 point, int kind, const char *objective);
+void missions_coop_reward(unsigned mission);
 uint32_t stash_mask(void);
 void stash_restore(uint32_t mask);
 void jobs_reset(void);

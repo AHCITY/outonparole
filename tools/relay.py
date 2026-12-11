@@ -1,5 +1,6 @@
-"""Bounded, single-room UDP relay for a private Out on Parole group."""
+"""Bounded IPv4 UDP room relay for Out on Parole."""
 import argparse
+from dataclasses import dataclass, field
 from ipaddress import IPv4Address
 import os
 import secrets
@@ -7,86 +8,123 @@ import socket
 import struct
 import time
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--listen", default="0.0.0.0", type=IPv4Address)
-parser.add_argument("--advertise", required=True, type=IPv4Address)
-parser.add_argument("--port", default=39721, type=int)
-args = parser.parse_args()
-key = bytes.fromhex(os.environ.get("OOP_RELAY_KEY") or secrets.token_hex(16))
-if len(key) != 16:
-    parser.error("OOP_RELAY_KEY must contain 32 hexadecimal digits")
-
-HEADER = 24
 WIRE = struct.Struct("!4sBBBB16s")
 GAME = struct.Struct("!4sBBBBIII")
-REGISTER, ACK, DATA, HOST_DATA, BYE = range(1, 6)
-# The eighth relay channel lets the game's seven guest slots reply "Lobby is full."
+REGISTER, ACK, DATA, HOST_DATA, BYE, FIND, FOUND, CLOSED = range(1, 9)
 PEERS = 8
 TIMEOUT = 12
+EMPTY_KEY = bytes(16)
 
-with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as relay:
-    relay.bind((str(args.listen), args.port))
-    print(f"Invite {args.advertise}/{key.hex()}", flush=True)
-    host = None
-    host_seen = 0
-    clients = {}
-    budgets = {}
 
-    def send(endpoint, kind, channel, payload=b""):
-        relay.sendto(WIRE.pack(b"OOPR", kind, channel, 0, 0, key) + payload, endpoint)
+@dataclass
+class Room:
+    host: tuple
+    seen: float
+    public: bool
+    owner: bytes
+    capacity: int
+    joined: int
+    clients: dict = field(default_factory=dict)
+    budgets: dict = field(default_factory=dict)
 
-    def permitted(endpoint, now, limit):
-        balance, last = budgets.get(endpoint, (limit, now))
+    def permit(self, endpoint, now, limit):
+        balance, last = self.budgets.get(endpoint, (limit, now))
         balance = min(limit, balance + (now - last) * limit)
-        budgets[endpoint] = (max(0, balance - 1), now)
+        self.budgets[endpoint] = (max(0, balance - 1), now)
         return balance >= 1
 
+
+def packet(kind, channel, key, payload=b""):
+    return WIRE.pack(b"OOPR", kind, channel, 0, 0, key) + payload
+
+
+def serve(relay, args, reserved):
+    rooms = {}
+    sweep = 0
+    print(f"Invite {args.advertise}/{reserved.hex()}", flush=True)
     while True:
         try:
-            packet, endpoint = relay.recvfrom(1100)
-        except ConnectionResetError:
+            raw, endpoint = relay.recvfrom(1100)
+        except OSError as error:
+            if isinstance(error, ConnectionResetError) or getattr(error, "winerror", None) == 10040:
+                continue
+            raise
+        if len(raw) < WIRE.size:
             continue
-        if len(packet) < HEADER:
-            continue
-        magic, kind, channel, reserved1, reserved2, token = WIRE.unpack_from(packet)
-        if magic != b"OOPR" or reserved1 or reserved2 or not secrets.compare_digest(key, token):
+        magic, kind, channel, reserved1, reserved2, key = WIRE.unpack_from(raw)
+        if magic != b"OOPR" or (kind != REGISTER and (reserved1 or reserved2)):
             continue
         now = time.monotonic()
-        if host and now - host_seen > TIMEOUT:
-            host = None
-            clients.clear()
-            budgets.clear()
-        for index, (addr, heard) in list(clients.items()):
-            if now - heard > TIMEOUT:
-                clients.pop(index)
-                budgets.pop(addr, None)
-        payload = packet[HEADER:]
-        if kind == REGISTER and channel == 0 and not payload and (host is None or endpoint == host):
-            host = endpoint
-            host_seen = now
-            if permitted(endpoint, now, 650):
-                send(endpoint, ACK, 0)
+        if now >= sweep:
+            for room_key, entry in list(rooms.items()):
+                if now - entry.seen > TIMEOUT:
+                    del rooms[room_key]
+                    continue
+                for index, (address, heard) in list(entry.clients.items()):
+                    if now - heard > TIMEOUT:
+                        del entry.clients[index]
+                        entry.budgets.pop(address, None)
+            sweep = now + 1
+        payload = raw[WIRE.size:]
+        if kind == FIND and not channel and not payload and key == EMPTY_KEY:
+            found = next((token for token, entry in rooms.items()
+                          if entry.public and entry.joined < entry.capacity), None)
+            if found:
+                relay.sendto(packet(FOUND, 0, found), endpoint)
             continue
-        if endpoint == host and kind == BYE and channel == 0 and not payload:
-            host = None
-            clients.clear()
-            budgets.clear()
+        if key == EMPTY_KEY or (args.private and not secrets.compare_digest(key, reserved)):
             continue
-        if not host or not 20 <= len(payload) <= 1044 or payload[:4] != b"OOPN":
+        room = rooms.get(key)
+        if (kind == REGISTER and channel in (0, 1) and len(payload) == 16 and
+                2 <= reserved1 <= PEERS and 1 <= reserved2 <= reserved1):
+            if room is None:
+                if (len(rooms) >= 64 or
+                        sum(entry.host[0] == endpoint[0] for entry in rooms.values()) >= 4):
+                    continue
+                room = rooms[key] = Room(endpoint, now, bool(channel), payload, reserved1, reserved2)
+            if endpoint == room.host and secrets.compare_digest(room.owner, payload) and room.permit(endpoint, now, 650):
+                room.seen = now
+                room.public = bool(channel)
+                room.capacity, room.joined = reserved1, reserved2
+                relay.sendto(packet(ACK, 0, key), endpoint)
+            continue
+        if room is None:
+            continue
+        if endpoint == room.host and kind == BYE and not channel and not payload:
+            for address, _ in room.clients.values():
+                relay.sendto(packet(CLOSED, 0, key), address)
+            del rooms[key]
+            continue
+        if not GAME.size <= len(payload) <= 1044 or payload[:4] != b"OOPN":
             continue
         _, _, message, _, _, _, _, _ = GAME.unpack_from(payload)
-        if endpoint == host and kind == HOST_DATA and channel in clients:
-            if permitted(endpoint, now, 650):
-                send(clients[channel][0], DATA, 0, payload)
+        if endpoint == room.host and kind == HOST_DATA and channel in room.clients:
+            if room.permit(endpoint, now, 650):
+                relay.sendto(packet(DATA, 0, key, payload), room.clients[channel][0])
             continue
-        if kind != DATA or channel or endpoint == host:
+        if kind != DATA or channel or endpoint == room.host:
             continue
-        index = next((i for i, (addr, _) in clients.items() if addr == endpoint), 0)
-        if not index and message == 1 and len(payload) == 20:
-            index = next((i for i in range(1, PEERS + 1) if i not in clients), 0)
-        if index and permitted(endpoint, now, 80):
-            clients[index] = (endpoint, now)
-            send(host, DATA, index, payload)
-            if message == 4 and len(payload) == 20:
-                clients.pop(index, None)
-                budgets.pop(endpoint, None)
+        index = next((i for i, (address, _) in room.clients.items() if address == endpoint), 0)
+        if not index and message == 1 and GAME.size <= len(payload) <= GAME.size + 16:
+            index = next((i for i in range(1, PEERS + 1) if i not in room.clients), 0)
+        if index and room.permit(endpoint, now, 80):
+            room.clients[index] = (endpoint, now)
+            relay.sendto(packet(DATA, index, key, payload), room.host)
+            if message == 4 and len(payload) == GAME.size:
+                del room.clients[index]
+                room.budgets.pop(endpoint, None)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--listen", default="0.0.0.0", type=IPv4Address)
+    parser.add_argument("--advertise", required=True, type=IPv4Address)
+    parser.add_argument("--port", default=39721, type=int)
+    parser.add_argument("--private", action="store_true", help="Accept only the relay's printed invite")
+    args = parser.parse_args()
+    key = bytes.fromhex(os.environ.get("OOP_RELAY_KEY") or secrets.token_hex(16))
+    if len(key) != 16 or key == EMPTY_KEY:
+        parser.error("OOP_RELAY_KEY must contain 32 hexadecimal digits and be nonzero")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as relay:
+        relay.bind((str(args.listen), args.port))
+        serve(relay, args, key)

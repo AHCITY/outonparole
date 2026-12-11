@@ -105,7 +105,7 @@ build/win/icon.o: tools/windows.rc build/oop.ico
 $(WIN_EXE): $(WINOBJ) build/win/icon.o build/rl-win/libraylib.a Makefile
 	@mkdir -p "$(@D)"
 	$(WIN_GCC) $(WINOBJ) build/win/icon.o build/rl-win/libraylib.a -o $@ \
-	    -static -mwindows -Wl,--gc-sections,--no-insert-timestamp -s -lopengl32 -lgdi32 -lwinmm -lshell32 -lws2_32
+	    -static -mwindows -Wl,--gc-sections,--no-insert-timestamp -s -lopengl32 -lgdi32 -lwinmm -lshell32 -lws2_32 -ladvapi32
 
 dist/OutOnParole-linux: OPT := -Oz
 dist/OutOnParole-linux: $(SRC) $(HEADERS) $(GEN) build/rel/shaders.c build/rl-linux/libraylib.a

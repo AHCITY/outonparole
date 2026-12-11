@@ -789,14 +789,14 @@ static void world_collide(int ci)
 static void car_vs_car(int a, int b)
 {
     Car *A = &cars[a], *B = &cars[b];
-    if (A->ai == AI_NET_PLAYER || B->ai == AI_NET_PLAYER ||
-        (A->ai == AI_NET && B->ai == AI_NET)) return;
+    if ((A->ai == AI_NET_PLAYER || B->ai == AI_NET_PLAYER) && !multi_collisions()) return;
+    if (A->ai >= AI_NET && B->ai >= AI_NET) return;
     if (fabsf(A->pos.y - B->pos.y) > 1.1f) return;
     Foot fa = foot_of(A), fb = foot_of(B);
     Vector3 n; float d;
     if (!sat(&fa, &fb, &n, &d)) return;
-    if (A->ai == AI_NET || B->ai == AI_NET) {
-        Car *local = A->ai == AI_NET ? B : A;
+    if (A->ai >= AI_NET || B->ai >= AI_NET) {
+        Car *local = A->ai >= AI_NET ? B : A;
         Car *replica = local == A ? B : A;
         if (local == B) n = Vector3Negate(n);
         local->pos = Vector3Add(local->pos, Vector3Scale(n, d + .01f));
@@ -898,7 +898,7 @@ bool cars_push(Vector3 *p, float radius)
     bool hit = false;
     for (int i = 0; i < MAX_CARS; i++) {
         Car *c = &cars[i];
-        if (!c->used || c->ai == AI_NET_PLAYER) continue;
+        if (!c->used || (c->ai == AI_NET_PLAYER && !multi_collisions())) continue;
         if (fabsf(c->pos.x - p->x) > 4 || fabsf(c->pos.z - p->z) > 4) continue;
         float bottom = origin_of(c).y, top = bottom + car_models[c->model].size.y;
         if (p->y + 1.7f < bottom + 0.2f || p->y > top) continue;
