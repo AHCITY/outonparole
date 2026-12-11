@@ -14,7 +14,7 @@ target = ("127.0.0.1", port)
 header = struct.Struct("!4sBBBBIII")
 
 
-def datagram(kind, token, slot=0, session=0, value=0, version=3):
+def datagram(kind, token, slot=0, session=0, value=0, version=4):
     return header.pack(b"OOPN", version, kind, slot, 0, session, token, value)
 
 
@@ -29,9 +29,16 @@ def expect(sock, wanted, timeout=1):
     raise AssertionError(f"Missing message {wanted}")
 
 
-def connect(sock, token, expected=2, **extra):
-    sock.sendto(datagram(1, token, value=1, **extra), target)
-    return expect(sock, expected)
+def connect(sock, token, expected=2, password=b"", **extra):
+    sock.sendto(datagram(1, token, value=1, **extra) + password, target)
+    response = expect(sock, expected)
+    if expected == 2:
+        slot, session, _, challenge, _ = response
+        sock.sendto(datagram(7, token, slot, session, challenge), target)
+        ready = expect(sock, 8)
+        assert ready[0] == slot and ready[1] == session, ready
+        return ready
+    return response
 
 
 peers = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(8)]
@@ -55,6 +62,23 @@ try:
     time.sleep(.14)
     assert connect(peers[0], 555, 3, version=2)[3] == 1
     print("8/8 roster, payload echo, full lobby, version mismatch, leave and slot reuse passed.")
+finally:
+    host.terminate()
+    host.wait(timeout=5)
+    for sock in peers:
+        sock.close()
+
+host = subprocess.Popen([exe, str(port), "4", "pavement"], stdout=subprocess.PIPE,
+                        text=True, creationflags=flags)
+peers = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(4)]
+try:
+    assert host.stdout.readline().strip() == "ready"
+    assert connect(peers[0], 709, 3, password=b"wrong")[3] == 4
+    for i in range(3):
+        assert connect(peers[i], 800 + i, password=b"pavement")[0] == i + 1
+    time.sleep(.14)
+    assert connect(peers[3], 999, 3, password=b"pavement")[3] == 3
+    print("Host enforced waiting-room password and configured four-player limit.")
 finally:
     host.terminate()
     host.wait(timeout=5)

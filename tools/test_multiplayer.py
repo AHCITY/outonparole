@@ -15,10 +15,14 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("game", type=Path)
 parser.add_argument("--impaired", action="store_true")
 parser.add_argument("--relay", action="store_true")
+parser.add_argument("--directory", action="store_true")
+parser.add_argument("--reconnect", action="store_true")
 args = parser.parse_args()
 game = args.game.resolve()
-if args.relay and args.impaired:
+if sum((args.relay, args.impaired, args.directory, args.reconnect)) > 1:
     parser.error("Choose one test path")
+use_relay = args.relay or args.directory
+use_proxy = args.impaired or args.reconnect
 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 address = "127.0.0.1"
 
@@ -34,6 +38,7 @@ def proxy(sock, server, stop):
     queue = []
     counters = [0, 0]
     order = 0
+    connected = None
     while not stop.is_set():
         now = time.monotonic()
         while queue and queue[0][0] <= now:
@@ -47,6 +52,11 @@ def proxy(sock, server, stop):
         except ConnectionResetError:
             continue
         side = int(src == server)
+        if args.reconnect:
+            if side and len(packet) == 20 and packet[5] == 8 and connected is None:
+                connected = time.monotonic()
+            if connected is not None and 2 <= time.monotonic() - connected < 10.5:
+                continue
         if not side:
             peer = src
         if peer is None:
@@ -78,10 +88,10 @@ scene = re.compile(r"net scene peers (\d+) traffic (\d+) rtt (\d+) buffer (\d+)"
 host_port = available_port()
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.bind((address, 0))
-client_port = sock.getsockname()[1] if args.impaired else host_port
+client_port = sock.getsockname()[1] if use_proxy else host_port
 stop = threading.Event()
 link = threading.Thread(target=proxy, args=(sock, (address, host_port), stop), daemon=True)
-if args.impaired:
+if use_proxy:
     link.start()
 with tempfile.TemporaryDirectory(prefix="oop-net-") as temp:
     tmp = Path(temp)
@@ -101,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="oop-net-") as temp:
     try:
         host_mode = ["--host"]
         guest_mode = ["--join", address]
-        if args.relay:
+        if use_relay:
             tool = Path(__file__).with_name("relay.py")
             relay = subprocess.Popen([__import__("sys").executable, str(tool), "--listen", address,
                                       "--advertise", address, "--port", str(host_port)],
@@ -109,11 +119,11 @@ with tempfile.TemporaryDirectory(prefix="oop-net-") as temp:
             running.append(relay)
             invite = relay.stdout.readline().removeprefix("Invite ").strip()
             assert invite.startswith(address + "/"), invite
-            host_mode = ["--host-relay", invite]
-            guest_mode = ["--join-relay", invite]
+            host_mode = ["--create-room", address] if args.directory else ["--host-relay", invite]
+            guest_mode = ["--find-public", address] if args.directory else ["--join-relay", invite]
         host, hlog = launch("host", [*host_mode, "--net-port", str(host_port)])
         wait_text(host, hlog, "net roster 01 slot 0")
-        guest, glog = launch("guest", [*guest_mode, "--net-port", str(client_port), "--seconds", "7"])
+        guest, glog = launch("guest", [*guest_mode, "--net-port", str(client_port), "--seconds", "16" if args.reconnect else "7"])
         wait_text(guest, glog, "net scene peers 1 traffic")
         if guest.wait(timeout=35) != 0:
             raise AssertionError(glog.read_text(errors="replace"))
@@ -126,9 +136,12 @@ with tempfile.TemporaryDirectory(prefix="oop-net-") as temp:
         assert any(r[1] in host_traffic for r in guest_samples), (before, after)
         rtt = [r[2] for r in guest_samples if r[2]]
         delay = [r[3] for r in guest_samples]
+        if args.reconnect:
+            entered = re.search(r"net reconnecting 1 slot (\d+)", after)
+            assert entered and f"net reconnecting 0 slot {entered[1]}" in after, after
         if args.impaired:
             assert rtt and min(rtt) > 40, after
-        path = "Relayed" if args.relay else "Impaired" if args.impaired else "Direct"
+        path = "Reconnection" if args.reconnect else "Public relay room" if args.directory else "Relayed" if args.relay else "Impaired" if args.impaired else "Direct"
         print(f"{path} connection: "
               f"traffic {sorted(host_traffic)}, RTT {rtt}, interpolation {delay} ms.")
     finally:
@@ -137,6 +150,6 @@ with tempfile.TemporaryDirectory(prefix="oop-net-") as temp:
                 proc.terminate()
             proc.wait(timeout=8)
         stop.set()
-        if args.impaired:
+        if use_proxy:
             link.join(timeout=1)
         sock.close()

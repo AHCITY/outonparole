@@ -26,7 +26,13 @@ static void receive(int slot, int kind, const uint8_t *p, int n)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || !ng_open(NULL, atoi(argv[1]), 1)) return 1;
+    if (argc != 2 && argc != 4) return 1;
+    if (argc == 4) {
+        RoomRules config = {(unsigned)atoi(argv[2]), 0, ""};
+        snprintf(config.password, sizeof config.password, "%s", argv[3]);
+        ng_rules(&config, NULL);
+    }
+    if (!ng_open(NULL, atoi(argv[1]), 1)) return 1;
     puts("ready");
     fflush(stdout);
     uint32_t begin = milliseconds(), send = begin;

@@ -35,15 +35,11 @@ Open **Map** from the pause menu. Drag with the left mouse button to pan, scroll
 
 ## Multiplayer
 
-Up to eight players can cruise the same city. One player chooses **Multiplayer → Host lobby** and then **Enter city**. Friends on the same network choose **Find LAN lobby**, or **Join by address** and enter the host's IPv4 address. Guests can enter as soon as the host starts. Players are identified by their lobby slots.
+Host a two- to eight-player room or join with a room code. Choose your character's name, outfit, and skin tone before entering the city. The host sets the player limit, visibility, password, collision, and friendly fire.
 
-Traffic and time of day come from the host. Everyone can walk or drive in the same city. Press **F3** to park a personal car nearby. Use **Pause → Save Game** to save your multiplayer checkpoint and garage on your own device. Solo and multiplayer checkpoints are separate. The city keeps running while a player has a menu open.
+Players share traffic, time of day, and host-led mission objectives. Enter an occupied player vehicle to ride as a passenger. Press **F3** for a personal car. Save your own progress and garage through **Pause → Save Game**.
 
-Friends on a different internet connection can join a reachable host by address. If the host is behind CGNAT or cannot accept inbound connections, both players can connect to the [private UDP relay](docs/relay.md) using one invite. Relay play requires a reachable server. The game includes the relay software in the source repository.
-
-Story progress, local jobs and garage inventory belong to each player. The shared session is for free roam, with independent missions and local damage.
-
-See the [v2.3 release notes](docs/v2.3.0.md), [v2.2 changes](docs/v2.2.0.md), and [1080p benchmarks](docs/performance-v2.2.md).
+LAN discovery works on the home network. Internet room codes use a reachable UDP relay. See the [internet setup guide](docs/relay.md), [v2.4 changes](docs/v2.4.0.md), and [1080p benchmarks](docs/performance-v2.2.md).
 
 ## Screenshots
 

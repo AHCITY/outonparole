@@ -1,4 +1,4 @@
-name: Publish v2.3.0
+name: Publish v2.4.0
 
 on:
   push:
@@ -60,14 +60,14 @@ jobs:
       - name: Smoke-test two muted games in one lobby
         run: |
           xvfb-run -a python3 tools/test_multiplayer.py dist/OutOnParole-linux-x64
-          xvfb-run -a python3 tools/test_multiplayer.py dist/OutOnParole-linux-x64 --relay
+          xvfb-run -a python3 tools/test_multiplayer.py dist/OutOnParole-linux-x64 --directory
       - name: Publish verified binaries
         run: |
-          if gh release view v2.3.0 >/dev/null 2>&1; then
-            echo 'v2.3.0 already exists'
+          if gh release view v2.4.0 >/dev/null 2>&1; then
+            echo 'v2.4.0 already exists'
             exit 0
           fi
-          cp docs/v2.3.0.md /tmp/release.md
+          cp docs/v2.4.0.md /tmp/release.md
           printf '\n| Build | Executable | With notices |\n| --- | ---: | ---: |\n' >> /tmp/release.md
           for platform in windows linux; do
             bin="dist/OutOnParole-$platform-x64"
@@ -76,4 +76,4 @@ jobs:
             total=$((bytes + $(stat -c %s dist/NOTICES.txt)))
             printf '| %s x64 | %d B | %d B |\n' "$platform" "$bytes" "$total" >> /tmp/release.md
           done
-          gh release create v2.3.0 dist/OutOnParole-windows-x64.exe dist/OutOnParole-linux-x64 dist/NOTICES.txt --target "$GITHUB_SHA" --title 'Out on Parole 2.3' --notes-file /tmp/release.md --latest
+          gh release create v2.4.0 dist/OutOnParole-windows-x64.exe dist/OutOnParole-linux-x64 dist/NOTICES.txt --target "$GITHUB_SHA" --title 'Out on Parole 2.4' --notes-file /tmp/release.md --latest
