@@ -1137,10 +1137,15 @@ static bool lobby_active(void)
     return state == NG_HOST || state == NG_JOINING || state == NG_GUEST;
 }
 
+static bool lobby_has_share_code(void)
+{
+    return ng_status() == NG_HOST && ng_invite()[0];
+}
+
 static int lobby_rows(void)
 {
     static const int rows[] = {6, 3, 5, 5, 4, 6};
-    return lobby_active() ? 3 : rows[lobby_page];
+    return lobby_active() ? 2 + lobby_has_share_code() : rows[lobby_page];
 }
 
 static Rectangle lobby_item(int w, int h, int row)
@@ -1224,18 +1229,21 @@ static int lobby_menu(int w, int h, uint32_t seed, bool back)
         if (click || Vector2LengthSqr(GetMouseDelta()) > .01f) menu_row = i;
         break;
     }
-    bool change = IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT);
-    if (!click && !change && !IsKeyPressed(KEY_ENTER) &&
+    bool adjust = !lobby_active() && ((lobby_page == MP_CHARACTER && (menu_row == 1 || menu_row == 2)) ||
+                                      (lobby_page == MP_SETTINGS && menu_row < 4));
+    bool left = adjust && (IsKeyPressed(KEY_LEFT) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_LEFT)));
+    bool right = adjust && (IsKeyPressed(KEY_RIGHT) || (pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_LEFT_FACE_RIGHT)));
+    if (!click && !left && !right && !IsKeyPressed(KEY_ENTER) &&
         !(pad && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))) return MENU_NONE;
-    int direction = IsKeyPressed(KEY_LEFT) ? -1 : 1;
+    int direction = left ? -1 : 1;
     net_notice[0] = 0;
     if (lobby_active()) {
         if (menu_row == 0 && multi_ready()) return MENU_ONLINE;
-        if (menu_row == 1 && ng_invite()[0] && ng_status() == NG_HOST) {
+        if (menu_row == 1 && lobby_has_share_code()) {
             SetClipboardText(ng_invite());
             snprintf(net_notice, sizeof net_notice, "Room code copied");
         }
-        if (menu_row == 2) { multi_close(); menu_row = 0; }
+        if (menu_row == count - 1) { multi_close(); menu_row = 0; }
         return MENU_NONE;
     }
     if (lobby_page == MP_HOME) {
@@ -1312,7 +1320,7 @@ static void draw_lobby(int w, int h, float s)
             DrawRectangle((int)box.x, (int)box.y, 2, (int)box.height, ACCENT);
         }
         const char *label = active ? i == 0 ? (multi_ready() ? "Enter city" : "Waiting for host") :
-                          i == 1 ? "Copy room code" : "Leave room" : rows[lobby_page][i];
+                          i == 1 && lobby_has_share_code() ? "Copy room code" : "Leave room" : rows[lobby_page][i];
         text(label, box.x + 8*s, box.y + 8*s, 13*s, i == menu_row ? ACCENT : INK, 0);
         const char *value = NULL;
         if (!active && lobby_page == MP_SETTINGS) {

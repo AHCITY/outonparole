@@ -1,4 +1,4 @@
-name: Publish v2.4.0
+name: Publish v2.4.1
 
 on:
   push:
@@ -63,11 +63,12 @@ jobs:
           xvfb-run -a python3 tools/test_multiplayer.py dist/OutOnParole-linux-x64 --directory
       - name: Publish verified binaries
         run: |
-          if gh release view v2.4.0 >/dev/null 2>&1; then
-            echo 'v2.4.0 already exists'
+          if gh release view v2.4.1 >/dev/null 2>&1; then
+            echo 'v2.4.1 already exists'
             exit 0
           fi
-          cp docs/v2.4.0.md /tmp/release.md
+          printf '## Lobby controls\n\nRoom-code copying appears only for the internet host. Arrow keys adjust settings and colors without activating lobby actions.\n\n' > /tmp/release.md
+          cat docs/v2.4.0.md >> /tmp/release.md
           printf '\n| Build | Executable | With notices |\n| --- | ---: | ---: |\n' >> /tmp/release.md
           for platform in windows linux; do
             bin="dist/OutOnParole-$platform-x64"
@@ -76,4 +77,4 @@ jobs:
             total=$((bytes + $(stat -c %s dist/NOTICES.txt)))
             printf '| %s x64 | %d B | %d B |\n' "$platform" "$bytes" "$total" >> /tmp/release.md
           done
-          gh release create v2.4.0 dist/OutOnParole-windows-x64.exe dist/OutOnParole-linux-x64 dist/NOTICES.txt --target "$GITHUB_SHA" --title 'Out on Parole 2.4' --notes-file /tmp/release.md --latest
+          gh release create v2.4.1 dist/OutOnParole-windows-x64.exe dist/OutOnParole-linux-x64 dist/NOTICES.txt --target "$GITHUB_SHA" --title 'Out on Parole 2.4.1' --notes-file /tmp/release.md --latest
